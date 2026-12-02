@@ -1,0 +1,131 @@
+// Package discord connects the assistant to Discord through the gateway
+// websocket. It answers DMs and @mentions, shows typing, streams replies by
+// editing its message, passes image attachments to the model, and reports
+// reactions as feedback.
+package discord
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/chewe-ai/chewe/internal/channel"
+	"github.com/chewe-ai/chewe/internal/llm"
+)
+
+// Config for the Discord adapter.
+type Config struct {
+	Token string // bot token
+}
+
+// Adapter implements channel.Channel for Discord.
+type Adapter struct {
+	cfg Config
+	s   *discordgo.Session
+	log *slog.Logger
+}
+
+// New creates the adapter. The bot needs the Message Content privileged intent.
+func New(cfg Config, log *slog.Logger) (*Adapter, error) {
+	if cfg.Token == "" {
+		return nil, fmt.Errorf("discord: token is required")
+	}
+	s, err := discordgo.New("Bot " + cfg.Token)
+	if err != nil {
+		return nil, err
+	}
+	s.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages |
+		discordgo.IntentMessageContent | discordgo.IntentsGuildMessageReactions | discordgo.IntentsDirectMessageReactions
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Adapter{cfg: cfg, s: s, log: log}, nil
+}
+
+// Name implements channel.Channel.
+func (a *Adapter) Name() string { return "discord" }
+
+// MaxMessageLen implements channel.Channel.
+func (a *Adapter) MaxMessageLen() int { return 1900 }
+
+// Start implements channel.Channel.
+func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
+	remove1 := a.s.AddHandler(func(s *discordgo.Session, m *discordgo.MessageCreate) {
+		if m.Author == nil || m.Author.Bot || s.State.User == nil || m.Author.ID == s.State.User.ID {
+			return
+		}
+		me := s.State.User.ID
+		mentioned := m.GuildID == ""
+		for _, u := range m.Mentions {
+			if u.ID == me {
+				mentioned = true
+			}
+		}
+		text := strings.NewReplacer("<@"+me+">", "", "<@!"+me+">", "").Replace(m.Content)
+		in := channel.Inbound{
+			Channel: "discord", ChatID: m.ChannelID, MessageID: m.ID,
+			UserID: m.Author.ID, UserName: m.Author.Username, Text: strings.TrimSpace(text),
+			IsDM: m.GuildID == "", Mentioned: mentioned,
+		}
+		for _, att := range m.Attachments {
+			if strings.HasPrefix(att.ContentType, "image/") {
+				in.Images = append(in.Images, llm.Part{Kind: llm.PartImage, URL: att.URL, MediaType: att.ContentType})
+			}
+		}
+		h.OnMessage(ctx, in)
+	})
+	defer remove1()
+
+	remove2 := a.s.AddHandler(func(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
+		if s.State.User == nil || r.UserID == s.State.User.ID {
+			return
+		}
+		h.OnReaction(ctx, channel.Reaction{
+			Channel: "discord", ChatID: r.ChannelID, MessageID: r.MessageID, UserID: r.UserID, Emoji: r.Emoji.Name,
+		})
+	})
+	defer remove2()
+
+	if err := a.s.Open(); err != nil {
+		return fmt.Errorf("discord open: %w", err)
+	}
+	a.log.Info("discord connected", "bot", a.s.State.User.Username)
+	<-ctx.Done()
+	return a.s.Close()
+}
+
+// Send implements channel.Channel.
+func (a *Adapter) Send(ctx context.Context, to channel.Target, text string) (string, error) {
+	msg := &discordgo.MessageSend{Content: text, AllowedMentions: &discordgo.MessageAllowedMentions{}}
+	if to.ReplyTo != "" {
+		msg.Reference = &discordgo.MessageReference{MessageID: to.ReplyTo, ChannelID: to.ChatID}
+	}
+	m, err := a.s.ChannelMessageSendComplex(to.ChatID, msg, discordgo.WithContext(ctx))
+	if err != nil {
+		return "", err
+	}
+	return m.ID, nil
+}
+
+// Edit implements channel.Editor.
+func (a *Adapter) Edit(ctx context.Context, to channel.Target, messageID, text string) error {
+	_, err := a.s.ChannelMessageEdit(to.ChatID, messageID, text, discordgo.WithContext(ctx))
+	return err
+}
+
+// Typing implements channel.Typer.
+func (a *Adapter) Typing(ctx context.Context, to channel.Target) error {
+	return a.s.ChannelTyping(to.ChatID, discordgo.WithContext(ctx))
+}
+
+// Check verifies the token and describes the connection, e.g. "@chewe#1234".
+func (a *Adapter) Check(ctx context.Context) (string, error) {
+	u, err := a.s.User("@me", discordgo.WithContext(ctx))
+	if err != nil {
+		return "", fmt.Errorf("discord rejected the token: %w", err)
+	}
+	return "@" + u.Username, nil
+}

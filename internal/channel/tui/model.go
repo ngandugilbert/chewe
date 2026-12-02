@@ -1,0 +1,625 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// Messages delivered from the gateway into the UI loop.
+type (
+	deltaMsg     string
+	thinkingMsg  string
+	resetMsg     struct{}
+	toolStartMsg string
+	toolEndMsg   struct {
+		name string
+		err  error
+	}
+	replyMsg string
+	doneMsg  struct{}
+)
+
+type entryKind int
+
+const (
+	kindUser entryKind = iota
+	kindAgent
+	kindSystem
+	kindTool
+)
+
+type tone int
+
+const (
+	toneInfo tone = iota
+	toneOK
+	toneErr
+)
+
+type toolState int
+
+const (
+	toolRunning toolState = iota
+	toolOK
+	toolFailed
+)
+
+type entry struct {
+	kind  entryKind
+	text  string
+	tone  tone
+	state toolState
+	err   string
+
+	// rendered output cached per width (markdown rendering is costly)
+	cache      string
+	cacheW     int
+	cacheLabel bool
+}
+
+const (
+	inputLines  = 3
+	paletteRows = 8
+)
+
+type model struct {
+	info   Info
+	ctl    Control // nil when setup isn't available
+	ctx    context.Context
+	submit func(string)
+
+	vp viewport.Model
+	ta textarea.Model
+	sp spinner.Model
+	md *glamour.TermRenderer
+
+	width, height int
+	ready         bool
+
+	dlg    dialog // open picker or form, if any
+	palSel int    // selected row in the /command palette
+
+	entries  []entry
+	live     strings.Builder // assistant text streaming in right now
+	thinking string          // tail of the current reasoning stream
+	activity string          // what the agent is doing, for the status line
+	pending  int             // messages sent and not yet finished
+	since    time.Time       // when the current wait began
+	lastCmd  bool            // last submission was a command
+}
+
+func newModel(ctx context.Context, info Info, ctl Control, submit func(string)) *model {
+	ta := textarea.New()
+	ta.Placeholder = "Message " + info.Name + "…  (type / for commands)"
+	ta.ShowLineNumbers = false
+	ta.Prompt = ""
+	ta.CharLimit = 0
+	ta.SetHeight(inputLines)
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	st := textarea.DefaultStyles(true)
+	st.Focused.CursorLine = lipgloss.NewStyle()
+	st.Focused.Base = lipgloss.NewStyle()
+	st.Focused.Text = lipgloss.NewStyle().Foreground(colText)
+	st.Focused.Placeholder = styleFaint
+	st.Blurred = st.Focused
+	ta.SetStyles(st)
+	ta.Focus()
+
+	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(lipgloss.NewStyle().Foreground(colViolet)))
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &model{ctx: ctx, info: info, ctl: ctl, submit: submit, ta: ta, sp: sp, vp: viewport.New()}
+}
+
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(textarea.Blink, m.sp.Tick, m.onboard())
+}
+
+// onboard guides a first run: connect a provider, then pick a model.
+func (m *model) onboard() tea.Cmd {
+	if m.ctl == nil {
+		return nil
+	}
+	connected := 0
+	for _, p := range m.ctl.Providers() {
+		if p.Connected {
+			connected++
+		}
+	}
+	switch {
+	case connected == 0:
+		m.note(toneInfo, "Welcome! Let's connect an AI provider so I can think. Pick one below — "+
+			"you'll need an API key, or a local model server such as Ollama.\nSettings are saved to "+m.ctl.ConfigPath()+".")
+		return cmdLogin(m, "")
+	case m.ctl.Model() == "":
+		m.note(toneInfo, "Pick the model I should use. You can change it any time with /model.")
+		return m.openModelPicker("", "Choose a model")
+	}
+	return nil
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.resize(msg.Width, msg.Height)
+		return m, nil
+
+	case tea.KeyPressMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		if m.dlg != nil {
+			return m, m.updateDialog(msg)
+		}
+		return m, m.handleKey(msg)
+
+	case tea.PasteMsg:
+		if m.dlg != nil {
+			return m, m.updateDialog(msg)
+		}
+		var cmd tea.Cmd
+		m.ta, cmd = m.ta.Update(msg)
+		m.layout()
+		return m, cmd
+
+	case itemsMsg, opDoneMsg:
+		if m.dlg != nil {
+			return m, m.updateDialog(msg)
+		}
+		if d, ok := msg.(opDoneMsg); ok && d.then != nil && d.err == nil {
+			return m, d.then(m)
+		}
+		return m, nil
+
+	case tea.MouseWheelMsg:
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
+
+	case spinner.TickMsg:
+		var cmd tea.Cmd
+		m.sp, cmd = m.sp.Update(msg)
+		return m, cmd
+
+	case deltaMsg:
+		m.activity = "writing"
+		m.thinking = ""
+		m.live.WriteString(string(msg))
+		m.refresh()
+
+	case thinkingMsg:
+		m.activity = "thinking"
+		t := strings.Join(strings.Fields(m.thinking+string(msg)), " ")
+		if r := []rune(t); len(r) > 300 {
+			t = string(r[len(r)-300:])
+		}
+		m.thinking = t
+
+	case resetMsg:
+		m.live.Reset()
+		m.activity = "retrying"
+		m.refresh()
+
+	case toolStartMsg:
+		m.flushLive()
+		m.entries = append(m.entries, entry{kind: kindTool, text: string(msg)})
+		m.activity = "using " + string(msg)
+		m.thinking = ""
+		m.refresh()
+
+	case toolEndMsg:
+		for i := len(m.entries) - 1; i >= 0; i-- {
+			e := &m.entries[i]
+			if e.kind == kindTool && e.text == msg.name && e.state == toolRunning {
+				e.state, e.cache = toolOK, ""
+				if msg.err != nil {
+					e.state, e.err = toolFailed, msg.err.Error()
+				}
+				break
+			}
+		}
+		m.activity = "thinking"
+		m.refresh()
+
+	case replyMsg:
+		text := strings.TrimSpace(string(msg))
+		kind := kindAgent
+		if m.lastCmd && m.live.Len() == 0 {
+			kind = kindSystem
+		}
+		m.live.Reset()
+		m.thinking = ""
+		if text != "" {
+			m.entries = append(m.entries, entry{kind: kind, text: text})
+		}
+		m.refresh()
+
+	case doneMsg:
+		if m.pending > 0 {
+			m.pending--
+		}
+		if m.pending == 0 {
+			m.activity, m.thinking = "", ""
+			m.flushLive()
+		}
+		m.refresh()
+	}
+	return m, nil
+}
+
+func (m *model) updateDialog(msg tea.Msg) tea.Cmd {
+	d := m.dlg
+	cmd, closed := d.update(m, msg)
+	if closed && m.dlg == d {
+		m.dlg = nil
+	}
+	m.layout()
+	m.refresh()
+	return cmd
+}
+
+func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
+	matches := paletteMatches(m.ta.Value())
+	if len(matches) > 0 {
+		switch msg.String() {
+		case "up", "ctrl+p":
+			m.palSel = max(0, m.palSel-1)
+			return nil
+		case "down", "ctrl+n":
+			m.palSel = min(len(matches)-1, m.palSel+1)
+			return nil
+		case "tab":
+			c := matches[min(m.palSel, len(matches)-1)]
+			m.ta.SetValue("/" + c.name + " ")
+			m.palSel = 0
+			m.layout()
+			return nil
+		case "esc":
+			m.ta.Reset()
+			m.layout()
+			return nil
+		case "enter":
+			typed := strings.TrimPrefix(m.ta.Value(), "/")
+			name := typed
+			if _, exact := findCommand(typed); !exact {
+				name = matches[min(m.palSel, len(matches)-1)].name
+			}
+			m.ta.Reset()
+			m.palSel = 0
+			m.layout()
+			return m.runCommand("/" + name)
+		}
+	}
+
+	switch msg.String() {
+	case "esc":
+		if m.pending > 0 {
+			m.entries = append(m.entries, entry{kind: kindSystem, text: "stopping…"})
+			m.lastCmd = true
+			m.pending++
+			m.refresh()
+			return m.send("!stop")
+		}
+		return nil
+	case "enter":
+		text := strings.TrimSpace(m.ta.Value())
+		if text == "" {
+			return nil
+		}
+		m.ta.Reset()
+		m.layout()
+		if strings.HasPrefix(text, "/") {
+			return m.runCommand(text)
+		}
+		return m.sendUser(text)
+	case "ctrl+l":
+		m.entries = nil
+		m.refresh()
+		return nil
+	case "pgup", "pgdown", "ctrl+u", "ctrl+d", "home", "end":
+		var cmd tea.Cmd
+		switch msg.String() {
+		case "home":
+			m.vp.GotoTop()
+		case "end":
+			m.vp.GotoBottom()
+		default:
+			m.vp, cmd = m.vp.Update(msg)
+		}
+		return cmd
+	}
+	before := m.ta.Value()
+	var cmd tea.Cmd
+	m.ta, cmd = m.ta.Update(msg)
+	if m.ta.Value() != before {
+		m.palSel = 0
+		m.layout()
+	}
+	return cmd
+}
+
+// sendUser shows a message in the transcript and hands it to the assistant.
+func (m *model) sendUser(text string) tea.Cmd {
+	m.entries = append(m.entries, entry{kind: kindUser, text: text})
+	m.lastCmd = strings.HasPrefix(text, "!") || strings.HasPrefix(text, "/")
+	if m.pending == 0 {
+		m.since = time.Now()
+		m.activity = "thinking"
+		if m.lastCmd {
+			m.activity = "working"
+		}
+	}
+	m.pending++
+	m.vp.GotoBottom()
+	m.refresh()
+	return m.send(text)
+}
+
+// note adds an interface message (setup results, help, errors).
+func (m *model) note(t tone, text string) {
+	m.entries = append(m.entries, entry{kind: kindSystem, text: text, tone: t})
+	m.vp.GotoBottom()
+	m.refresh()
+}
+
+// send hands text to the gateway off the UI goroutine (the gateway may call
+// back into the program synchronously, which would deadlock the loop).
+func (m *model) send(text string) tea.Cmd {
+	return func() tea.Msg {
+		m.submit(text)
+		return nil
+	}
+}
+
+// flushLive turns streamed text into a finished assistant entry.
+func (m *model) flushLive() {
+	if s := strings.TrimSpace(m.live.String()); s != "" {
+		m.entries = append(m.entries, entry{kind: kindAgent, text: s})
+	}
+	m.live.Reset()
+}
+
+func (m *model) resize(w, h int) {
+	m.width, m.height = w, h
+	m.ta.SetWidth(max(10, w-4))
+	m.vp.SetWidth(w)
+	if r, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(max(20, w-6))); err == nil {
+		m.md = r
+	}
+	for i := range m.entries {
+		m.entries[i].cache = ""
+	}
+	m.ready = true
+	m.layout()
+	m.refresh()
+	m.vp.GotoBottom()
+}
+
+// layout sizes the transcript around the input box and command palette.
+func (m *model) layout() {
+	used := inputLines + 4 // input box (lines + border) + status + footer
+	if n := len(paletteMatches(m.ta.Value())); n > 0 {
+		used += min(n, paletteRows) + 1
+	}
+	m.vp.SetHeight(max(3, m.height-used))
+}
+
+// modelLabel describes the current default model.
+func (m *model) modelLabel() string {
+	if m.ctl != nil {
+		if s := m.ctl.Model(); s != "" {
+			return s
+		}
+		return "no model — /model"
+	}
+	return m.info.Model
+}
+
+// refresh re-renders the transcript into the viewport, following the bottom
+// unless the user has scrolled up to read.
+func (m *model) refresh() {
+	if !m.ready {
+		return
+	}
+	follow := m.vp.AtBottom()
+	var b strings.Builder
+	b.WriteString(renderBanner(m.info, m.modelLabel(), m.width))
+	// Within one agent turn (text, tools, more text) the name label is shown
+	// once, and consecutive tool lines sit together.
+	inTurn := func(i int) bool {
+		return i >= 0 && (m.entries[i].kind == kindAgent || m.entries[i].kind == kindTool)
+	}
+	for i := range m.entries {
+		e := &m.entries[i]
+		if !(e.kind == kindTool && i > 0 && m.entries[i-1].kind == kindTool) {
+			b.WriteString("\n")
+		}
+		b.WriteString(m.render(e, !inTurn(i-1)))
+	}
+	if s := m.live.String(); s != "" {
+		b.WriteString("\n")
+		if !inTurn(len(m.entries) - 1) {
+			fmt.Fprintln(&b, styleAgentLabel.Render("◆ "+m.info.Name))
+		}
+		fmt.Fprintln(&b, styleLive.Width(max(20, m.width-2)).Render(s+"▍"))
+	}
+	m.vp.SetContent(b.String())
+	if follow {
+		m.vp.GotoBottom()
+	}
+}
+
+func (m *model) render(e *entry, label bool) string {
+	if e.cache != "" && e.cacheW == m.width && e.cacheLabel == label {
+		return e.cache
+	}
+	w := max(20, m.width-2)
+	var out string
+	switch e.kind {
+	case kindUser:
+		out = styleUserLabel.Render("› You") + "\n" + styleUserBody.Width(w).Render(e.text) + "\n"
+	case kindAgent:
+		body := e.text
+		if m.md != nil {
+			if r, err := m.md.Render(e.text); err == nil {
+				body = strings.Trim(r, "\n")
+			}
+		}
+		out = body + "\n"
+		if label {
+			out = styleAgentLabel.Render("◆ "+m.info.Name) + "\n" + out
+		}
+	case kindSystem:
+		st := styleSys
+		switch e.tone {
+		case toneOK:
+			st = st.BorderForeground(colGreen).Foreground(colText)
+		case toneErr:
+			st = st.BorderForeground(colRed).Foreground(colRed)
+		}
+		out = st.Width(w).Render(e.text) + "\n"
+	case kindTool:
+		switch e.state {
+		case toolRunning:
+			out = styleToolRun.Render("  ⚙ "+e.text) + styleFaint.Render(" running…")
+		case toolOK:
+			out = styleToolOK.Render("  ✓ ") + styleMuted.Render(e.text)
+		case toolFailed:
+			msg := e.err
+			if r := []rune(msg); len(r) > 120 {
+				msg = string(r[:120]) + "…"
+			}
+			out = styleToolFail.Render("  ✗ "+e.text) + styleFaint.Render(" — "+msg)
+		}
+		out += "\n"
+		if e.state == toolRunning {
+			return out // don't cache: it will change
+		}
+	}
+	e.cache, e.cacheW, e.cacheLabel = out, m.width, label
+	return out
+}
+
+func (m *model) View() tea.View {
+	var v tea.View
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.WindowTitle = m.info.Name
+	if !m.ready {
+		v.SetContent("\n  starting…")
+		return v
+	}
+
+	if m.dlg != nil {
+		h := m.height - 2 // status + footer
+		frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colViolet).Padding(0, 1)
+		body := m.dlg.view(m, max(10, m.width-4), max(3, h-2))
+		v.SetContent(lipgloss.JoinVertical(lipgloss.Left,
+			frame.Width(m.width).Render(body), m.statusLine(), m.footerWith(m.dlg.hints())))
+		return v
+	}
+
+	box := styleInputBox
+	if m.pending > 0 {
+		box = styleInputDim
+	}
+	parts := []string{m.vp.View()}
+	if pal := m.palette(); pal != "" {
+		parts = append(parts, pal)
+	}
+	parts = append(parts, m.statusLine(), box.Width(m.width).Render(m.ta.View()), m.footer())
+	v.SetContent(lipgloss.JoinVertical(lipgloss.Left, parts...))
+	return v
+}
+
+// palette lists matching /commands above the input while one is typed.
+func (m *model) palette() string {
+	matches := paletteMatches(m.ta.Value())
+	if len(matches) == 0 {
+		return ""
+	}
+	m.palSel = min(m.palSel, len(matches)-1)
+	start := 0
+	if m.palSel >= paletteRows {
+		start = m.palSel - paletteRows + 1
+	}
+	lines := []string{styleFaint.Render(" commands · ↑/↓ choose · tab complete · enter run")}
+	for i := start; i < len(matches) && i < start+paletteRows; i++ {
+		c := matches[i]
+		name := "/" + c.name
+		if c.args != "" {
+			name += " " + c.args
+		}
+		var line string
+		if i == m.palSel {
+			line = styleStatus.Render(" ▸ "+padRight(name, 26)) + lipgloss.NewStyle().Foreground(colText).Render(c.desc)
+		} else {
+			line = "   " + styleKey.Render(padRight(name, 26)) + styleFaint.Render(c.desc)
+		}
+		lines = append(lines, ansi.Truncate(line, m.width, "…"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *model) statusLine() string {
+	if m.pending == 0 {
+		return styleFaint.Render(" ● ready")
+	}
+	elapsed := time.Since(m.since).Round(time.Second)
+	line := " " + m.sp.View() + " " + styleStatus.Render(m.activity+"…") + styleFaint.Render(fmt.Sprintf(" %s", elapsed))
+	if m.pending > 1 {
+		line += styleFaint.Render(fmt.Sprintf(" · %d queued", m.pending-1))
+	}
+	if m.thinking != "" {
+		room := m.width - lipgloss.Width(line) - 4
+		if room > 10 {
+			t := []rune(m.thinking)
+			if len(t) > room {
+				t = append([]rune("…"), t[len(t)-room+1:]...)
+			}
+			line += "  " + styleThinking.Render(string(t))
+		}
+	}
+	return ansi.Truncate(line, m.width, "…")
+}
+
+func (m *model) footer() string {
+	return m.footerWith([][2]string{
+		{"enter", "send"}, {"/", "commands"}, {"shift+enter", "newline"}, {"esc", "stop"},
+		{"pgup/pgdn", "scroll"}, {"ctrl+c", "quit"},
+	})
+}
+
+func (m *model) footerWith(hints [][2]string) string {
+	var parts []string
+	for _, h := range hints {
+		parts = append(parts, styleKey.Render(h[0])+" "+styleFaint.Render(h[1]))
+	}
+	sep := styleFaint.Render(" · ")
+	right := styleFaint.Render(m.modelLabel() + " ")
+	for len(parts) > 1 && lipgloss.Width(" "+strings.Join(parts, sep))+lipgloss.Width(right)+1 > m.width {
+		if lipgloss.Width(right) > 0 && lipgloss.Width(" "+strings.Join(parts, sep))+1 <= m.width {
+			right = "" // drop the model name before dropping hints
+			break
+		}
+		parts = parts[:len(parts)-1]
+	}
+	left := " " + strings.Join(parts, sep)
+	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		return ansi.Truncate(left, m.width, "")
+	}
+	return left + strings.Repeat(" ", gap) + right
+}

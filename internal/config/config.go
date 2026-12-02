@@ -1,0 +1,266 @@
+// Package config loads chewe.yaml. Values may reference environment variables
+// as ${NAME} or ${NAME:-default}, so secrets never need to live in the file.
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config is the whole configuration.
+type Config struct {
+	// DataDir holds the database and workspace. Default ~/.chewe
+	DataDir string `yaml:"data_dir"`
+	// Workspace overrides the workspace directory. Default <data_dir>/workspace
+	Workspace string `yaml:"workspace"`
+	// Timezone of the owner (IANA name). Default: system local.
+	Timezone string `yaml:"timezone"`
+	LogLevel string `yaml:"log_level"`
+
+	// Path is the file this config was loaded from.
+	Path string `yaml:"-"`
+
+	Agent     AgentConfig               `yaml:"agent"`
+	Models    ModelsConfig              `yaml:"models"`
+	Providers map[string]ProviderConfig `yaml:"providers"`
+	Channels  ChannelsConfig            `yaml:"channels"`
+	Tools     ToolsConfig               `yaml:"tools"`
+	Learning  LearningConfig            `yaml:"learning"`
+	Heartbeat HeartbeatConfig           `yaml:"heartbeat"`
+}
+
+// AgentConfig tunes the agent.
+type AgentConfig struct {
+	Name            string `yaml:"name"`
+	Model           string `yaml:"model"`            // ref or alias for conversations
+	BackgroundModel string `yaml:"background_model"` // ref or alias for compaction/learning
+	Effort          string `yaml:"effort"`           // low | medium | high | max
+	MaxSteps        int    `yaml:"max_steps"`
+	MaxTokens       int    `yaml:"max_tokens"`
+	CompactAtTokens int    `yaml:"compact_at_tokens"`
+	Concurrency     int    `yaml:"concurrency"`
+}
+
+// ModelsConfig holds aliases and fallbacks.
+type ModelsConfig struct {
+	Aliases   map[string]string   `yaml:"aliases"`
+	Fallbacks map[string][]string `yaml:"fallbacks"`
+	Retries   int                 `yaml:"retries"`
+}
+
+// ProviderConfig configures one provider. Type is "anthropic" or "openai" (any OpenAI-compatible API).
+type ProviderConfig struct {
+	Type            string            `yaml:"type"`
+	APIKey          string            `yaml:"api_key"`
+	BaseURL         string            `yaml:"base_url"`
+	Headers         map[string]string `yaml:"headers"`
+	ReasoningEffort bool              `yaml:"reasoning_effort"`
+	MaxTokensParam  string            `yaml:"max_tokens_param"` // openai type: max_completion_tokens (default) | max_tokens
+	ExtraBody       map[string]any    `yaml:"extra_body"`       // openai type: merged into each request
+	ServerFallbacks *bool             `yaml:"server_fallbacks"`
+}
+
+// ChannelsConfig enables messaging platforms.
+type ChannelsConfig struct {
+	Slack       SlackConfig   `yaml:"slack"`
+	Discord     DiscordConfig `yaml:"discord"`
+	StreamEdits *bool         `yaml:"stream_edits"`
+}
+
+// AccessConfig is shared by all channels.
+type AccessConfig struct {
+	Owners      []string `yaml:"owners"`
+	DMPolicy    string   `yaml:"dm_policy"`    // owner | pairing | open
+	GroupPolicy string   `yaml:"group_policy"` // mention | off
+}
+
+// SlackConfig enables Slack (Socket Mode).
+type SlackConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	BotToken     string `yaml:"bot_token"`
+	AppToken     string `yaml:"app_token"`
+	AccessConfig `yaml:",inline"`
+}
+
+// DiscordConfig enables Discord.
+type DiscordConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	Token        string `yaml:"token"`
+	AccessConfig `yaml:",inline"`
+}
+
+// ToolsConfig controls tool availability.
+type ToolsConfig struct {
+	Disabled         []string `yaml:"disabled"`
+	AllowDangerous   bool     `yaml:"allow_dangerous"` // enables shell for the owner
+	ShellWorkdir     string   `yaml:"shell_workdir"`
+	WebFetchAllowLAN bool     `yaml:"web_fetch_allow_lan"`
+	TimeoutSeconds   int      `yaml:"timeout_seconds"`
+}
+
+// LearningConfig controls the continuous-learning loop.
+type LearningConfig struct {
+	Enabled     *bool `yaml:"enabled"`
+	IdleMinutes int   `yaml:"idle_minutes"`
+	LearnSkills *bool `yaml:"learn_skills"`
+}
+
+// HeartbeatConfig controls proactive check-ins.
+type HeartbeatConfig struct {
+	Every     string `yaml:"every"` // e.g. 30m; empty disables
+	Channel   string `yaml:"channel"`
+	ChatID    string `yaml:"chat_id"`
+	StartHour int    `yaml:"start_hour"`
+	EndHour   int    `yaml:"end_hour"`
+}
+
+var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+
+// Load reads and validates a config file.
+func Load(path string) (*Config, error) {
+	raw, err := os.ReadFile(path) // #nosec G304 -- the config file the owner chose
+	if err != nil {
+		return nil, err
+	}
+	if err := LoadDotEnv(filepath.Join(filepath.Dir(path), ".env")); err != nil {
+		return nil, err
+	}
+	expanded := envRef.ReplaceAllStringFunc(string(raw), func(m string) string {
+		sub := envRef.FindStringSubmatch(m)
+		if v, ok := os.LookupEnv(sub[1]); ok && v != "" {
+			return v
+		}
+		return sub[2]
+	})
+	var c Config
+	if err := yaml.Unmarshal([]byte(expanded), &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	c.Path = path
+	c.applyDefaults()
+	return &c, c.validate()
+}
+
+func (c *Config) applyDefaults() {
+	if c.DataDir == "" {
+		home, _ := os.UserHomeDir()
+		c.DataDir = filepath.Join(home, ".chewe")
+	}
+	c.DataDir = expandHome(c.DataDir)
+	if c.Workspace == "" {
+		c.Workspace = filepath.Join(c.DataDir, "workspace")
+	}
+	c.Workspace = expandHome(c.Workspace)
+	if c.Agent.Name == "" {
+		c.Agent.Name = "Chewe"
+	}
+	if _, ok := c.Models.Aliases["smart"]; ok && c.Agent.Model == "" {
+		c.Agent.Model = "smart"
+	}
+	// An empty background model follows the conversation model.
+	if c.Agent.Concurrency <= 0 {
+		c.Agent.Concurrency = 4
+	}
+	for _, a := range []*AccessConfig{&c.Channels.Slack.AccessConfig, &c.Channels.Discord.AccessConfig} {
+		if a.DMPolicy == "" {
+			a.DMPolicy = "pairing"
+		}
+		if a.GroupPolicy == "" {
+			a.GroupPolicy = "mention"
+		}
+	}
+}
+
+func (c *Config) validate() error {
+	for name, p := range c.Providers {
+		if strings.Contains(name, "/") {
+			return fmt.Errorf("config: provider name %q must not contain '/'", name)
+		}
+		switch p.Type {
+		case "anthropic", "openai":
+		default:
+			return fmt.Errorf("config: provider %q has unknown type %q (anthropic | openai)", name, p.Type)
+		}
+	}
+	for _, p := range []string{c.Channels.Slack.DMPolicy, c.Channels.Discord.DMPolicy} {
+		switch p {
+		case "owner", "pairing", "open":
+		default:
+			return fmt.Errorf("config: dm_policy %q must be owner | pairing | open", p)
+		}
+	}
+	if c.Heartbeat.Every != "" {
+		if _, err := time.ParseDuration(c.Heartbeat.Every); err != nil {
+			return fmt.Errorf("config: heartbeat.every: %w", err)
+		}
+	}
+	if c.Timezone != "" {
+		if _, err := time.LoadLocation(c.Timezone); err != nil {
+			return fmt.Errorf("config: timezone: %w", err)
+		}
+	}
+	return nil
+}
+
+// Location returns the configured timezone.
+func (c *Config) Location() *time.Location {
+	if c.Timezone != "" {
+		if loc, err := time.LoadLocation(c.Timezone); err == nil {
+			return loc
+		}
+	}
+	return time.Local
+}
+
+// LearningEnabled reports whether the learning loop runs (default true).
+func (c *Config) LearningEnabled() bool { return c.Learning.Enabled == nil || *c.Learning.Enabled }
+
+// StreamEdits reports whether replies stream by editing (default true).
+func (c *Config) StreamEdits() bool { return c.Channels.StreamEdits == nil || *c.Channels.StreamEdits }
+
+// LoadDotEnv reads KEY=VALUE lines from path into the process environment.
+// Variables already set in the environment win. A missing file is not an error.
+func LoadDotEnv(path string) error {
+	raw, err := os.ReadFile(path) // #nosec G304 -- the .env beside the owner's config
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for i, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(line, string(rune(0xFEFF))))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			return fmt.Errorf("%s:%d: expected KEY=VALUE", path, i+1)
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		if _, exists := os.LookupEnv(k); !exists {
+			if err := os.Setenv(k, v); err != nil {
+				return fmt.Errorf("%s:%d: %w", path, i+1, err)
+			}
+		}
+	}
+	return nil
+}
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~") {
+		home, _ := os.UserHomeDir()
+		return filepath.Join(home, strings.TrimPrefix(p, "~"))
+	}
+	return p
+}

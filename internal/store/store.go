@@ -1,0 +1,176 @@
+// Package store is the durable state of the assistant: sessions and their
+// transcripts, long-term memories, identities (who may talk to the agent),
+// scheduled jobs, feedback and usage. It is a single SQLite file in WAL mode.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Store wraps the database.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (and migrates) the database at path.
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + filepath.ToSlash(path) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// One connection serialises writes and avoids SQLITE_BUSY between goroutines.
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// DB exposes the handle for packages that own their own tables.
+func (s *Store) DB() *sql.DB { return s.db }
+
+var migrations = []string{
+	// 1: core schema
+	`
+CREATE TABLE sessions (
+  id          TEXT PRIMARY KEY,
+  channel     TEXT NOT NULL,
+  chat_id     TEXT NOT NULL,
+  thread_id   TEXT NOT NULL DEFAULT '',
+  user_id     TEXT NOT NULL DEFAULT '',
+  model       TEXT NOT NULL DEFAULT '',
+  summary     TEXT NOT NULL DEFAULT '',
+  epoch       INTEGER NOT NULL DEFAULT 0,
+  reflected_seq INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  epoch       INTEGER NOT NULL DEFAULT 0,
+  role        TEXT NOT NULL,
+  parts       TEXT NOT NULL,
+  compacted   INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX messages_session ON messages(session_id, epoch, id);
+
+CREATE TABLE memories (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind        TEXT NOT NULL,
+  content     TEXT NOT NULL,
+  source      TEXT NOT NULL DEFAULT '',
+  confidence  REAL NOT NULL DEFAULT 0.7,
+  uses        INTEGER NOT NULL DEFAULT 0,
+  archived    INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE VIRTUAL TABLE memories_fts USING fts5(content, kind, content='memories', content_rowid='id', tokenize='porter unicode61');
+CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts(rowid, content, kind) VALUES (new.id, new.content, new.kind);
+END;
+CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, content, kind) VALUES ('delete', old.id, old.content, old.kind);
+END;
+CREATE TRIGGER memories_au AFTER UPDATE OF content, kind ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, content, kind) VALUES ('delete', old.id, old.content, old.kind);
+  INSERT INTO memories_fts(rowid, content, kind) VALUES (new.id, new.content, new.kind);
+END;
+
+CREATE TABLE identities (
+  channel     TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  display     TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL,           -- owner | allowed | pending | blocked
+  code        TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY (channel, user_id)
+);
+
+CREATE TABLE jobs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL DEFAULT '',
+  schedule    TEXT NOT NULL,           -- "at <rfc3339>" | "every <dur>" | "daily HH:MM"
+  prompt      TEXT NOT NULL,
+  channel     TEXT NOT NULL,
+  chat_id     TEXT NOT NULL,
+  thread_id   TEXT NOT NULL DEFAULT '',
+  next_run    INTEGER NOT NULL,
+  last_run    INTEGER NOT NULL DEFAULT 0,
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX jobs_due ON jobs(enabled, next_run);
+
+CREATE TABLE feedback (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id  TEXT NOT NULL,
+  signal      INTEGER NOT NULL,        -- +1 / -1
+  note        TEXT NOT NULL DEFAULT '',
+  excerpt     TEXT NOT NULL DEFAULT '',
+  processed   INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE usage (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id  TEXT NOT NULL,
+  provider    TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  cache_read_tokens INTEGER NOT NULL,
+  cache_write_tokens INTEGER NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+`,
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	for i := version; i < len(migrations); i++ {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func now() int64 { return time.Now().Unix() }

@@ -1,0 +1,96 @@
+# Chewe configuration. Copy to chewe.yaml and adjust.
+# Any value can reference an environment variable: ${NAME} or ${NAME:-default}.
+
+data_dir: ~/.chewe            # database + workspace live here
+timezone: Africa/Lusaka       # your IANA timezone, used for schedules and the clock
+log_level: info
+
+agent:
+  name: Chewe
+  model: smart                # model ref (provider/model) or an alias below
+  background_model: fast      # used for compaction and learning
+  effort: medium              # low | medium | high | max (providers map or ignore it)
+  max_steps: 24               # model calls per turn
+  max_tokens: 16384           # output cap per model call
+  compact_at_tokens: 120000
+  concurrency: 4              # conversations processed in parallel
+
+models:
+  aliases:
+    smart: nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b
+    fast: nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b
+    # claude: anthropic/claude-opus-5-5
+    # local: ollama/llama3.3
+  # When a model keeps failing (outage, rate limit, refusal), the router walks this list.
+  fallbacks:
+    # smart: [anthropic/claude-opus-5-5, ollama/llama3.3]
+  retries: 2
+
+providers:
+  # Model refs are provider/model: the first segment picks the provider below,
+  # the rest is the model id sent to it (so NVIDIA's ids keep their "nvidia/" prefix).
+  nvidia:
+    type: openai                      # NVIDIA's API is OpenAI-compatible
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key: ${NVIDIA_API_KEY}
+    max_tokens_param: max_tokens
+    extra_body:
+      temperature: 1
+      top_p: 0.95
+      chat_template_kwargs:
+        enable_thinking: true
+  # anthropic:
+  #   type: anthropic
+  #   api_key: ${ANTHROPIC_API_KEY}
+  # Any OpenAI-compatible API works with type: openai
+  # openai:
+  #   type: openai
+  #   base_url: https://api.openai.com/v1
+  #   api_key: ${OPENAI_API_KEY}
+  #   reasoning_effort: true
+  # openrouter:
+  #   type: openai
+  #   base_url: https://openrouter.ai/api/v1
+  #   api_key: ${OPENROUTER_API_KEY}
+  # gemini:
+  #   type: openai
+  #   base_url: https://generativelanguage.googleapis.com/v1beta/openai
+  #   api_key: ${GEMINI_API_KEY}
+  # ollama:
+  #   type: openai
+  #   base_url: http://localhost:11434/v1
+
+channels:
+  stream_edits: true          # show replies as they are written
+  slack:
+    enabled: false
+    bot_token: ${SLACK_BOT_TOKEN}   # xoxb-...
+    app_token: ${SLACK_APP_TOKEN}   # xapp-... (Socket Mode)
+    owners: [U0123456789]           # your Slack member id
+    dm_policy: pairing              # owner | pairing | open
+    group_policy: mention           # mention | off
+  discord:
+    enabled: false
+    token: ${DISCORD_BOT_TOKEN}
+    owners: ["123456789012345678"]  # your Discord user id
+    dm_policy: pairing
+    group_policy: mention
+
+tools:
+  disabled: []                # e.g. [web_fetch]
+  allow_dangerous: false      # true enables the shell tool for the owner
+  shell_workdir: ""
+  web_fetch_allow_lan: false
+  timeout_seconds: 120
+
+learning:
+  enabled: true               # reflect on conversations and learn
+  idle_minutes: 10            # reflect after a conversation is quiet this long
+  learn_skills: true          # let the agent write reusable skills
+
+heartbeat:
+  every: ""                   # e.g. 30m to enable proactive check-ins
+  channel: slack
+  chat_id: ""                 # DM channel id where check-ins are delivered
+  start_hour: 8               # only between these local hours
+  end_hour: 22

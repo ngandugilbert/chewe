@@ -1,0 +1,228 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+type fakeControl struct {
+	connected map[string]bool
+	model     string
+	logins    []LoginRequest
+	channels  map[string]map[string]string
+}
+
+func (f *fakeControl) Providers() []ProviderInfo {
+	return []ProviderInfo{
+		{ID: "anthropic", Name: "Anthropic (Claude)", NeedsKey: true, Connected: f.connected["anthropic"]},
+		{ID: "nvidia", Name: "NVIDIA", NeedsKey: true, KeyURL: "https://build.nvidia.com", Connected: f.connected["nvidia"]},
+		{ID: "ollama", Name: "Ollama (local)", BaseURL: "http://localhost:11434/v1", Connected: f.connected["ollama"]},
+	}
+}
+func (f *fakeControl) Login(_ context.Context, r LoginRequest) (LoginResult, error) {
+	f.logins = append(f.logins, r)
+	if r.APIKey == "bad" {
+		return LoginResult{}, errors.New("NVIDIA rejected that key")
+	}
+	f.connected[r.Preset] = true
+	return LoginResult{Provider: r.Preset, Models: 3}, nil
+}
+func (f *fakeControl) Logout(string) error { return nil }
+func (f *fakeControl) Models(_ context.Context, p string) ([]ModelOption, error) {
+	return []ModelOption{
+		{Ref: "nvidia/meta/llama-3.3-70b-instruct", Detail: "128k context"},
+		{Ref: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"},
+		{Ref: "nvidia/qwen/qwen3-235b"},
+	}, nil
+}
+func (f *fakeControl) Model() string { return f.model }
+func (f *fakeControl) SetModel(ref string) error {
+	f.model = ref
+	return nil
+}
+func (f *fakeControl) Channels() []ChannelInfo {
+	return []ChannelInfo{{ID: "discord", Name: "Discord", Help: "Create a bot.", Fields: []Field{
+		{Key: "token", Label: "Bot token", Secret: true}, {Key: "owner", Label: "Your user ID", Optional: true}}}}
+}
+func (f *fakeControl) ConnectChannel(_ context.Context, id string, v map[string]string) (string, error) {
+	f.channels[id] = v
+	return "@chewe", nil
+}
+func (f *fakeControl) DisconnectChannel(string) error { return nil }
+func (f *fakeControl) ConfigPath() string             { return "chewe.yaml" }
+
+// run executes a command and feeds its message (and follow-ups) back in.
+func run(m *model, cmd tea.Cmd) {
+	for i := 0; cmd != nil && i < 10; i++ {
+		// Cursor-blink and spinner commands sleep; skip anything slow.
+		ch := make(chan tea.Msg, 1)
+		go func(c tea.Cmd) { ch <- c() }(cmd)
+		var msg tea.Msg
+		select {
+		case msg = <-ch:
+		case <-time.After(100 * time.Millisecond):
+			return
+		}
+		if msg == nil {
+			return
+		}
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				run(m, c)
+			}
+			return
+		}
+		_, cmd = m.Update(msg)
+	}
+}
+
+func press(m *model, s string) {
+	var k tea.KeyPressMsg
+	switch s {
+	case "enter":
+		k = tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "down":
+		k = tea.KeyPressMsg{Code: tea.KeyDown}
+	case "tab":
+		k = tea.KeyPressMsg{Code: tea.KeyTab}
+	case "esc":
+		k = tea.KeyPressMsg{Code: tea.KeyEscape}
+	default:
+		for _, r := range s {
+			_, cmd := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+			run(m, cmd)
+		}
+		return
+	}
+	_, cmd := m.Update(k)
+	run(m, cmd)
+}
+
+func plainFrame(m *model) string { return ansiRe.ReplaceAllString(frame(m), "") }
+
+func TestFirstRunSetupFlow(t *testing.T) {
+	ctl := &fakeControl{connected: map[string]bool{}, channels: map[string]map[string]string{}}
+	m := newModel(context.Background(), Info{Name: "Chewe", Version: "0.1.0"}, ctl, func(string) {})
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+	m.Init() // onboarding: no provider yet → provider picker
+	if _, ok := m.dlg.(*picker); !ok {
+		t.Fatalf("expected the provider picker on first run, got %T", m.dlg)
+	}
+	f := plainFrame(m)
+	checkFits(t, "provider picker", frame(m), 90, 30)
+	if !strings.Contains(f, "Connect an AI provider") || !strings.Contains(f, "NVIDIA") {
+		t.Fatalf("picker frame:\n%s", f)
+	}
+
+	press(m, "nvid") // filter
+	press(m, "enter")
+	fm, ok := m.dlg.(*form)
+	if !ok {
+		t.Fatalf("expected key form, got %T", m.dlg)
+	}
+	if !strings.Contains(plainFrame(m), "build.nvidia.com") {
+		t.Error("form should say where to get a key")
+	}
+
+	press(m, "bad")
+	if strings.Contains(plainFrame(m), "bad") {
+		t.Error("API key must be masked")
+	}
+	press(m, "enter")
+	if !strings.Contains(plainFrame(m), "rejected") || m.dlg != fm {
+		t.Fatalf("bad key should keep the form open with the error:\n%s", plainFrame(m))
+	}
+
+	// Fix the key: clear and retype.
+	fm.inputs[0].SetValue("")
+	press(m, "nvapi-good")
+	press(m, "enter")
+	if len(ctl.logins) != 2 || ctl.logins[1].APIKey != "nvapi-good" || ctl.logins[1].Preset != "nvidia" {
+		t.Fatalf("logins: %+v", ctl.logins)
+	}
+	pk, ok := m.dlg.(*picker)
+	if !ok || len(pk.items) != 3 {
+		t.Fatalf("expected the model picker with 3 models, got %T", m.dlg)
+	}
+	checkFits(t, "model picker", frame(m), 90, 30)
+	if os.Getenv("TUI_FRAME_OUT") != "" {
+		os.WriteFile(os.Getenv("TUI_FRAME_OUT")+".models.txt", []byte(plainFrame(m)), 0o644)
+	}
+
+	press(m, "llama 70")
+	if len(pk.shown) != 1 {
+		t.Fatalf("filter 'llama 70' matched %d", len(pk.shown))
+	}
+	press(m, "enter")
+	if ctl.model != "nvidia/meta/llama-3.3-70b-instruct" || m.dlg != nil {
+		t.Fatalf("model=%q dlg=%T", ctl.model, m.dlg)
+	}
+	f = plainFrame(m)
+	if !strings.Contains(f, "Connected NVIDIA — 3 models available") || !strings.Contains(f, "Default model is now") {
+		t.Fatalf("missing notes:\n%s", f)
+	}
+}
+
+func TestPaletteAndForwarding(t *testing.T) {
+	ctl := &fakeControl{connected: map[string]bool{"nvidia": true}, model: "nvidia/x", channels: map[string]map[string]string{}}
+	var sent []string
+	m := newModel(context.Background(), Info{Name: "Chewe"}, ctl, func(s string) { sent = append(sent, s) })
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 28})
+
+	press(m, "/")
+	if got := len(paletteMatches(m.ta.Value())); got < 10 {
+		t.Fatalf("palette shows %d commands", got)
+	}
+	checkFits(t, "palette", frame(m), 80, 28)
+	press(m, "mod")
+	if !strings.Contains(plainFrame(m), "/model") {
+		t.Fatal("palette should offer /model")
+	}
+	press(m, "enter") // runs /model → model picker
+	if _, ok := m.dlg.(*picker); !ok {
+		t.Fatalf("expected model picker, got %T", m.dlg)
+	}
+	press(m, "esc")
+	if m.dlg != nil {
+		t.Fatal("esc should close the picker")
+	}
+
+	// Gateway commands are forwarded.
+	press(m, "/memories")
+	press(m, "enter")
+	if len(sent) != 1 || sent[0] != "/memories" {
+		t.Fatalf("forwarded: %v", sent)
+	}
+
+	// /connect discord walks through the form.
+	press(m, "/connect discord")
+	press(m, "enter")
+	if _, ok := m.dlg.(*form); !ok {
+		t.Fatalf("expected connect form, got %T", m.dlg)
+	}
+	press(m, "tok123")
+	press(m, "enter") // owner is optional → submits
+	if ctl.channels["discord"]["token"] != "tok123" {
+		t.Fatalf("connect: %+v", ctl.channels)
+	}
+	if !strings.Contains(plainFrame(m), "Discord connected as @chewe") {
+		t.Fatalf("frame:\n%s", plainFrame(m))
+	}
+
+	press(m, "/help")
+	press(m, "enter")
+	if last := m.entries[len(m.entries)-1].text; !strings.Contains(last, "/login") {
+		t.Fatal("help should list /login")
+	}
+	press(m, "/nope")
+	press(m, "enter")
+	if !strings.Contains(plainFrame(m), "Unknown command /nope") {
+		t.Fatal("unknown command should be reported")
+	}
+}

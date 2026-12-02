@@ -301,6 +301,12 @@ func convertMessage(m llm.Message) []chatMessage {
 			if url != "" {
 				parts = append(parts, contentPart{Type: "image_url", ImageURL: &imageURL{URL: url}})
 			}
+		case llm.PartDocument:
+			// OpenAI-compatible servers vary in PDF support; extracted text
+			// works everywhere.
+			if t := llm.DocumentText(part); t != "" {
+				parts = append(parts, contentPart{Type: "text", Text: t})
+			}
 		}
 	}
 	if len(parts) > 0 {

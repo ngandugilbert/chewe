@@ -201,7 +201,12 @@ func (p *picker) update(m *model, msg tea.Msg) (tea.Cmd, bool) {
 
 func (p *picker) view(m *model, w, h int) string {
 	var lines []string
-	lines = append(lines, styleStatus.Render(p.title))
+	title := p.title
+	if over := ansi.StringWidth(title) - w; over > 0 {
+		// Keep the end: for a folder path that is the part that matters.
+		title = "…" + ansi.TruncateLeft(title, over+1, "")
+	}
+	lines = append(lines, styleStatus.Render(title))
 	if p.hint != "" {
 		for _, l := range strings.Split(p.hint, "\n") {
 			lines = append(lines, styleFaint.Render(ansi.Truncate(l, w, "…")))

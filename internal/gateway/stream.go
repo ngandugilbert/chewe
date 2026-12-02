@@ -214,3 +214,25 @@ func (s *streamSink) close() {
 	s.cancel()
 	<-s.stopped
 }
+
+// stop ends a reply that was cut short. Text already shown stays: terminal
+// interfaces mark it stopped; edited messages keep their text plus a note.
+func (s *streamSink) stop(ctx context.Context) {
+	if act, ok := s.ch.(channel.Activity); ok {
+		s.cancel()
+		<-s.stopped
+		if dw, ok := s.ch.(channel.DeltaWriter); ok {
+			dw.EndStream(s.to)
+		}
+		act.Stopped(s.to)
+		return
+	}
+	s.mu.Lock()
+	partial := strings.TrimSpace(s.buf.String())
+	s.mu.Unlock()
+	text := "_(stopped)_"
+	if partial != "" {
+		text = partial + "\n\n_(stopped)_"
+	}
+	s.finish(ctx, text)
+}

@@ -116,7 +116,9 @@ func Transcript(msgs []llm.Message, maxChars int) string {
 				}
 				fmt.Fprintf(&b, "Tool %s %s: %s\n", p.ToolName, status, clip(p.Text, 600))
 			case llm.PartImage:
-				b.WriteString("User sent an image\n")
+				fmt.Fprintf(&b, "User sent an image %s\n", p.Name)
+			case llm.PartDocument:
+				fmt.Fprintf(&b, "User sent a document %s\n", p.Name)
 			}
 		}
 	}

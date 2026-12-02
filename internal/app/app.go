@@ -160,6 +160,7 @@ func New(cfg *config.Config, opts Options, log *slog.Logger) (*App, error) {
 	}, runner, router, st, br, log, chans...)
 	gw.Location = cfg.Location()
 	reg.Register(gw.ScheduleTools(cfg.Location())...)
+	reg.Register(gw.FileTools()...)
 
 	a := &App{Config: cfg, Store: st, Router: router, Brain: br, Runner: runner, Gateway: gw, log: log}
 	if ui != nil {

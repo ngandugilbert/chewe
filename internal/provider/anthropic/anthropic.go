@@ -222,6 +222,18 @@ func (p *Provider) messageParam(m llm.Message) (sdk.BetaMessageParam, bool) {
 					MediaType: sdk.BetaBase64ImageSourceMediaType(part.MediaType),
 				}))
 			}
+		case llm.PartDocument:
+			// PDFs are read natively (text and page images); oversized ones
+			// arrive without Data and fall back to their extracted text.
+			if len(part.Data) > 0 {
+				blk := sdk.NewBetaDocumentBlock(sdk.BetaBase64PDFSourceParam{Data: base64.StdEncoding.EncodeToString(part.Data)})
+				if part.Name != "" {
+					blk.OfDocument.Title = sdk.String(part.Name)
+				}
+				blocks = append(blocks, blk)
+			} else if t := llm.DocumentText(part); t != "" {
+				blocks = append(blocks, sdk.NewBetaTextBlock(t))
+			}
 		case llm.PartThinking:
 			// Thinking blocks are replayed unchanged, and only to the provider that made them.
 			if part.Provider != p.name {

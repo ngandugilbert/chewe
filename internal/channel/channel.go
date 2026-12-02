@@ -7,8 +7,6 @@ package channel
 import (
 	"context"
 	"errors"
-
-	"github.com/chewe-ai/chewe/internal/llm"
 )
 
 // ErrClosed is returned by Start when the channel ended for good (e.g. the
@@ -17,16 +15,19 @@ var ErrClosed = errors.New("channel closed")
 
 // Inbound is a message received from a platform.
 type Inbound struct {
-	Channel   string // adapter name: "slack", "discord", "cli"
-	ChatID    string // DM or channel id
-	ThreadID  string // platform thread id, if the message is in a thread
-	MessageID string
-	UserID    string
-	UserName  string
-	Text      string
-	Images    []llm.Part
-	IsDM      bool
-	Mentioned bool // the bot was explicitly mentioned (always true in DMs)
+	Channel     string // adapter name: "slack", "discord", "cli"
+	ChatID      string // DM or channel id
+	ThreadID    string // platform thread id, if the message is in a thread
+	MessageID   string
+	UserID      string
+	UserName    string
+	Text        string
+	Attachments []Attachment
+	IsDM        bool
+	Mentioned   bool // the bot was explicitly mentioned (always true in DMs)
+	// Interrupt asks to stop the reply in progress and answer this message
+	// now, instead of after the current reply ("send now").
+	Interrupt bool
 }
 
 // Target addresses an outbound message.
@@ -92,4 +93,7 @@ type Activity interface {
 	Reset(to Target)
 	ToolStarted(to Target, name string)
 	ToolFinished(to Target, name string, err error)
+	// Stopped ends a reply that was cut short (stop or "send now"); the
+	// text streamed so far stays as it is.
+	Stopped(to Target)
 }

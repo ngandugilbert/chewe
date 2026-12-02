@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,8 +27,9 @@ type (
 		name string
 		err  error
 	}
-	replyMsg string
-	doneMsg  struct{}
+	replyMsg   string
+	doneMsg    struct{}
+	stoppedMsg struct{}
 )
 
 type entryKind int
@@ -37,6 +39,8 @@ const (
 	kindAgent
 	kindSystem
 	kindTool
+	kindStopped // a reply cut short by stop or "send now"
+	kindFile    // a file the assistant sent
 )
 
 type tone int
@@ -58,6 +62,7 @@ const (
 type entry struct {
 	kind  entryKind
 	text  string
+	files []string // attachments (user messages) or the file's path (kindFile)
 	tone  tone
 	state toolState
 	err   string
@@ -77,7 +82,7 @@ type model struct {
 	info   Info
 	ctl    Control // nil when setup isn't available
 	ctx    context.Context
-	submit func(string)
+	submit func(text string, files []string, interrupt bool)
 
 	vp viewport.Model
 	ta textarea.Model
@@ -97,9 +102,17 @@ type model struct {
 	pending  int             // messages sent and not yet finished
 	since    time.Time       // when the current wait began
 	lastCmd  bool            // last submission was a command
+
+	// queue holds follow-ups typed while the assistant is replying. They are
+	// sent together when the reply finishes, or at once with "send now".
+	queue        []outgoing
+	interrupting bool // a "send now" is cutting the current reply short
+
+	files   []string // attachments for the next message
+	lastDir string   // where the file browser opens
 }
 
-func newModel(ctx context.Context, info Info, ctl Control, submit func(string)) *model {
+func newModel(ctx context.Context, info Info, ctl Control, submit func(text string, files []string, interrupt bool)) *model {
 	ta := textarea.New()
 	ta.Placeholder = "Message " + info.Name + "…  (type / for commands)"
 	ta.ShowLineNumbers = false
@@ -168,6 +181,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		if m.dlg != nil {
 			return m, m.updateDialog(msg)
+		}
+		// Dragging files onto the terminal pastes their paths: attach them.
+		if paths, ok := pastedPaths(msg.Content); ok {
+			m.attachPaths(paths)
+			return m, nil
 		}
 		var cmd tea.Cmd
 		m.ta, cmd = m.ta.Update(msg)
@@ -246,6 +264,33 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refresh()
 
+	case attachedMsg:
+		if msg.err != nil {
+			m.note(toneErr, "Nothing to paste: "+msg.err.Error()+". Copy a screenshot or files first, or use /attach.")
+		} else {
+			m.attachPaths(msg.paths)
+		}
+
+	case fileMsg:
+		m.flushLive()
+		text := msg.file.Name
+		if msg.caption != "" {
+			text = msg.caption
+		}
+		m.entries = append(m.entries, entry{kind: kindFile, text: text, files: []string{msg.file.Path}})
+		m.refresh()
+
+	case stoppedMsg:
+		m.flushLive()
+		m.thinking = ""
+		text := "stopped"
+		if m.interrupting {
+			text = "interrupted — answering your new message"
+			m.interrupting = false
+		}
+		m.entries = append(m.entries, entry{kind: kindStopped, text: text})
+		m.refresh()
+
 	case doneMsg:
 		if m.pending > 0 {
 			m.pending--
@@ -253,10 +298,62 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pending == 0 {
 			m.activity, m.thinking = "", ""
 			m.flushLive()
+			if len(m.queue) > 0 {
+				// The reply is finished: the follow-ups go out together.
+				out := merge(m.queue)
+				m.queue = nil
+				m.layout()
+				return m, m.sendUser(out, false)
+			}
 		}
 		m.refresh()
 	}
 	return m, nil
+}
+
+// busy reports whether the assistant is working on something.
+func (m *model) busy() bool { return m.pending > 0 }
+
+// sendNow sends the input together with any queued follow-ups at once,
+// interrupting the reply in progress.
+func (m *model) sendNow() tea.Cmd {
+	items := append([]outgoing{}, m.queue...)
+	text := strings.TrimSpace(m.ta.Value())
+	if strings.HasPrefix(text, "/") && len(items) == 0 && len(m.files) == 0 {
+		m.ta.Reset()
+		m.layout()
+		return m.runCommand(text)
+	}
+	if text != "" || len(m.files) > 0 {
+		items = append(items, outgoing{text: text, files: m.files})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	m.queue, m.files = nil, nil
+	m.ta.Reset()
+	m.layout()
+	return m.sendUser(merge(items), m.busy())
+}
+
+// outgoing is a message with its attachments.
+type outgoing struct {
+	text  string
+	files []string
+}
+
+// merge joins queued messages into one.
+func merge(items []outgoing) outgoing {
+	var out outgoing
+	var texts []string
+	for _, it := range items {
+		if it.text != "" {
+			texts = append(texts, it.text)
+		}
+		out.files = append(out.files, it.files...)
+	}
+	out.text = strings.Join(texts, "\n\n")
+	return out
 }
 
 func (m *model) updateDialog(msg tea.Msg) tea.Cmd {
@@ -305,25 +402,65 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 
 	switch msg.String() {
 	case "esc":
-		if m.pending > 0 {
-			m.entries = append(m.entries, entry{kind: kindSystem, text: "stopping…"})
-			m.lastCmd = true
-			m.pending++
-			m.refresh()
-			return m.send("!stop")
-		}
-		return nil
-	case "enter":
-		text := strings.TrimSpace(m.ta.Value())
-		if text == "" {
+		if !m.busy() {
 			return nil
 		}
-		m.ta.Reset()
-		m.layout()
-		if strings.HasPrefix(text, "/") {
+		// Stop everything. Queued follow-ups go back into the input so
+		// nothing typed is lost, and nothing is sent without asking.
+		if len(m.queue) > 0 {
+			back := merge(append(m.queue, outgoing{text: strings.TrimSpace(m.ta.Value()), files: m.files}))
+			m.ta.SetValue(back.text)
+			m.files = back.files
+			m.queue = nil
+			m.layout()
+		}
+		m.lastCmd = true
+		m.pending++
+		m.refresh()
+		return m.send("!stop", false)
+	case "ctrl+s", "ctrl+enter":
+		return m.sendNow()
+	case "up":
+		// With an empty input, ↑ takes the last queued follow-up back to edit.
+		if len(m.queue) > 0 && m.ta.Value() == "" && len(m.files) == 0 {
+			last := m.queue[len(m.queue)-1]
+			m.ta.SetValue(last.text)
+			m.files = last.files
+			m.queue = m.queue[:len(m.queue)-1]
+			m.layout()
+			return nil
+		}
+	case "alt+v", "ctrl+shift+v":
+		// Paste a screenshot (or copied files) from the clipboard.
+		return m.pasteClipboard()
+	case "backspace":
+		if m.ta.Value() == "" && len(m.files) > 0 {
+			m.files = m.files[:len(m.files)-1]
+			m.layout()
+			return nil
+		}
+	case "enter":
+		text := strings.TrimSpace(m.ta.Value())
+		if text == "" && len(m.files) == 0 {
+			return nil
+		}
+		if strings.HasPrefix(text, "/") && len(m.files) == 0 {
+			m.ta.Reset()
+			m.layout()
 			return m.runCommand(text)
 		}
-		return m.sendUser(text)
+		out := outgoing{text: text, files: m.files}
+		m.ta.Reset()
+		m.files = nil
+		m.layout()
+		if m.busy() {
+			// A follow-up: queued until the reply finishes (or ctrl+s).
+			m.queue = append(m.queue, out)
+			m.layout()
+			m.refresh()
+			return nil
+		}
+		return m.sendUser(out, false)
 	case "ctrl+l":
 		m.entries = nil
 		m.refresh()
@@ -351,10 +488,16 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // sendUser shows a message in the transcript and hands it to the assistant.
-func (m *model) sendUser(text string) tea.Cmd {
-	m.entries = append(m.entries, entry{kind: kindUser, text: text})
+// With interrupt, the reply in progress is cut short to answer it now.
+func (m *model) sendUser(out outgoing, interrupt bool) tea.Cmd {
+	text := out.text
+	if interrupt {
+		m.interrupting = true
+		m.flushLive() // what was written so far stays above the new message
+	}
+	m.entries = append(m.entries, entry{kind: kindUser, text: text, files: out.files})
 	m.lastCmd = strings.HasPrefix(text, "!") || strings.HasPrefix(text, "/")
-	if m.pending == 0 {
+	if m.pending == 0 || interrupt {
 		m.since = time.Now()
 		m.activity = "thinking"
 		if m.lastCmd {
@@ -364,7 +507,11 @@ func (m *model) sendUser(text string) tea.Cmd {
 	m.pending++
 	m.vp.GotoBottom()
 	m.refresh()
-	return m.send(text)
+	files := out.files
+	return func() tea.Msg {
+		m.submit(text, files, interrupt)
+		return nil
+	}
 }
 
 // note adds an interface message (setup results, help, errors).
@@ -376,9 +523,9 @@ func (m *model) note(t tone, text string) {
 
 // send hands text to the gateway off the UI goroutine (the gateway may call
 // back into the program synchronously, which would deadlock the loop).
-func (m *model) send(text string) tea.Cmd {
+func (m *model) send(text string, interrupt bool) tea.Cmd {
 	return func() tea.Msg {
-		m.submit(text)
+		m.submit(text, nil, interrupt)
 		return nil
 	}
 }
@@ -412,6 +559,12 @@ func (m *model) layout() {
 	used := inputLines + 4 // input box (lines + border) + status + footer
 	if n := len(paletteMatches(m.ta.Value())); n > 0 {
 		used += min(n, paletteRows) + 1
+	}
+	if tray := m.queueTray(); tray != "" {
+		used += strings.Count(tray, "\n") + 1
+	}
+	if len(m.files) > 0 {
+		used++ // attachment chips
 	}
 	m.vp.SetHeight(max(3, m.height-used))
 }
@@ -450,9 +603,6 @@ func (m *model) refresh() {
 	}
 	if s := m.live.String(); s != "" {
 		b.WriteString("\n")
-		if !inTurn(len(m.entries) - 1) {
-			fmt.Fprintln(&b, styleAgentLabel.Render("◆ "+m.info.Name))
-		}
 		fmt.Fprintln(&b, styleLive.Width(max(20, m.width-2)).Render(s+"▍"))
 	}
 	m.vp.SetContent(b.String())
@@ -469,7 +619,16 @@ func (m *model) render(e *entry, label bool) string {
 	var out string
 	switch e.kind {
 	case kindUser:
-		out = styleUserLabel.Render("› You") + "\n" + styleUserBody.Width(w).Render(e.text) + "\n"
+		if e.text != "" {
+			out = styleUserBody.Width(w).Render(e.text) + "\n"
+		}
+		if len(e.files) > 0 {
+			var chips []string
+			for _, f := range e.files {
+				chips = append(chips, chip(f))
+			}
+			out += ansi.Truncate(strings.Join(chips, " "), w, "…") + "\n"
+		}
 	case kindAgent:
 		body := e.text
 		if m.md != nil {
@@ -478,9 +637,14 @@ func (m *model) render(e *entry, label bool) string {
 			}
 		}
 		out = body + "\n"
-		if label {
-			out = styleAgentLabel.Render("◆ "+m.info.Name) + "\n" + out
+	case kindFile:
+		path := e.files[0]
+		out = "  " + chip(path) + "\n" + styleFaint.Render("  "+path) + "\n"
+		if e.text != filepath.Base(path) {
+			out = styleLive.Width(w).Render(e.text) + "\n" + out
 		}
+	case kindStopped:
+		out = styleFaint.Render("  ⏹ "+e.text) + "\n"
 	case kindSystem:
 		st := styleSys
 		switch e.tone {
@@ -532,12 +696,19 @@ func (m *model) View() tea.View {
 	}
 
 	box := styleInputBox
-	if m.pending > 0 {
-		box = styleInputDim
+	m.ta.Placeholder = "Message " + m.info.Name + "…  (type / for commands)"
+	if m.busy() {
+		m.ta.Placeholder = "Type a follow-up: enter queues it for after this reply, ctrl+s sends it now"
 	}
 	parts := []string{m.vp.View()}
 	if pal := m.palette(); pal != "" {
 		parts = append(parts, pal)
+	}
+	if tray := m.queueTray(); tray != "" {
+		parts = append(parts, tray)
+	}
+	if chips := m.fileChips(); chips != "" {
+		parts = append(parts, chips)
 	}
 	parts = append(parts, m.statusLine(), box.Width(m.width).Render(m.ta.View()), m.footer())
 	v.SetContent(lipgloss.JoinVertical(lipgloss.Left, parts...))
@@ -575,7 +746,7 @@ func (m *model) palette() string {
 
 func (m *model) statusLine() string {
 	if m.pending == 0 {
-		return styleFaint.Render(" ● ready")
+		return ""
 	}
 	elapsed := time.Since(m.since).Round(time.Second)
 	line := " " + m.sp.View() + " " + styleStatus.Render(m.activity+"…") + styleFaint.Render(fmt.Sprintf(" %s", elapsed))
@@ -596,6 +767,12 @@ func (m *model) statusLine() string {
 }
 
 func (m *model) footer() string {
+	if m.busy() {
+		return m.footerWith([][2]string{
+			{"enter", "queue"}, {"ctrl+s", "send now"}, {"esc", "stop"}, {"↑", "edit queued"},
+			{"shift+enter", "newline"}, {"ctrl+c", "quit"},
+		})
+	}
 	return m.footerWith([][2]string{
 		{"enter", "send"}, {"/", "commands"}, {"shift+enter", "newline"}, {"esc", "stop"},
 		{"pgup/pgdn", "scroll"}, {"ctrl+c", "quit"},
@@ -622,4 +799,30 @@ func (m *model) footerWith(hints [][2]string) string {
 		return ansi.Truncate(left, m.width, "")
 	}
 	return left + strings.Repeat(" ", gap) + right
+}
+
+const trayRows = 3
+
+// queueTray shows follow-ups waiting to be sent, above the input.
+func (m *model) queueTray() string {
+	if len(m.queue) == 0 {
+		return ""
+	}
+	head := styleQueue.Render(fmt.Sprintf(" ⏳ %d queued", len(m.queue))) +
+		styleFaint.Render(" · sent when this reply finishes · ") +
+		styleKey.Render("ctrl+s") + styleFaint.Render(" send now · ") +
+		styleKey.Render("↑") + styleFaint.Render(" edit")
+	lines := []string{ansi.Truncate(head, m.width, "…")}
+	start := max(0, len(m.queue)-trayRows)
+	if start > 0 {
+		lines = append(lines, styleFaint.Render(fmt.Sprintf("   … %d earlier", start)))
+	}
+	for _, q := range m.queue[start:] {
+		one := strings.Join(strings.Fields(q.text), " ")
+		if n := len(q.files); n > 0 {
+			one = strings.TrimSpace(one + fmt.Sprintf("  📎 %d file(s)", n))
+		}
+		lines = append(lines, ansi.Truncate(styleFaint.Render("   › ")+styleMuted.Render(one), m.width, "…"))
+	}
+	return strings.Join(lines, "\n")
 }

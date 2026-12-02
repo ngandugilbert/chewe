@@ -57,15 +57,37 @@ func (l *Lanes[T]) Busy(key string) bool {
 }
 
 // Cancel aborts key's running work and drops anything queued behind it.
-func (l *Lanes[T]) Cancel(key string) bool {
+// It reports whether work was running and returns the dropped items.
+func (l *Lanes[T]) Cancel(key string) (bool, []T) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cancel, ok := l.running[key]
+	var dropped []T
 	if ok {
 		cancel()
+		dropped = l.pending[key]
 		delete(l.pending, key)
 	}
-	return ok
+	return ok, dropped
+}
+
+// Interrupt aborts key's running work and starts on item at once, together
+// with anything already queued ("send now"). It reports whether work was
+// interrupted; when the lane is idle it behaves like Enqueue.
+func (l *Lanes[T]) Interrupt(key string, item T) bool {
+	l.mu.Lock()
+	cancel, busy := l.running[key]
+	if busy {
+		// The worker sees its context cancelled, and restarts a fresh lane
+		// for whatever is pending, which now includes item.
+		l.pending[key] = append(l.pending[key], item)
+		cancel()
+		l.mu.Unlock()
+		return true
+	}
+	l.mu.Unlock()
+	l.Enqueue(key, item)
+	return false
 }
 
 // Wait blocks until all running lanes finish.

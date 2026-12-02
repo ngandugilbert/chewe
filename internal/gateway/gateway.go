@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/chewe-ai/chewe/internal/attach"
 	"github.com/chewe-ai/chewe/internal/brain"
 	"github.com/chewe-ai/chewe/internal/channel"
 	"github.com/chewe-ai/chewe/internal/harness"
@@ -209,7 +211,7 @@ func (g *Gateway) superviseChannel(ctx context.Context, c channel.Channel) {
 
 // OnMessage implements channel.Handler.
 func (g *Gateway) OnMessage(ctx context.Context, in channel.Inbound) {
-	if strings.TrimSpace(in.Text) == "" && len(in.Images) == 0 {
+	if strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0 {
 		return
 	}
 	status, err := g.accessFor(ctx, in)
@@ -250,6 +252,10 @@ func (g *Gateway) OnMessage(ctx context.Context, in channel.Inbound) {
 			g.done(in)
 			return
 		}
+	}
+	if in.Interrupt {
+		g.lanes.Interrupt(sessionKey(in), in)
+		return
 	}
 	g.lanes.Enqueue(sessionKey(in), in)
 }
@@ -340,7 +346,7 @@ func (g *Gateway) handleTurn(ctx context.Context, key string, items []channel.In
 		if strings.TrimSpace(t) != "" {
 			texts = append(texts, t)
 		}
-		input.Parts = append(input.Parts, it.Images...)
+		input.Parts = append(input.Parts, g.ingest(ctx, it.Attachments)...)
 	}
 	if len(texts) > 0 {
 		input.Parts = append(input.Parts, llm.Text(strings.Join(texts, "\n\n")))
@@ -376,7 +382,8 @@ func (g *Gateway) runAndReply(ctx context.Context, sess *store.Session, caller t
 	res, err := g.runner.Run(ctx, harness.Turn{Session: sess, Caller: caller, Input: input, Sink: sink})
 	if err != nil {
 		if ctx.Err() != nil {
-			sink.finish(ctx, "_(stopped)_")
+			// Stopped or interrupted: keep what was written so far.
+			sink.stop(context.WithoutCancel(ctx))
 			return ""
 		}
 		if errors.Is(err, llm.ErrNoModel) {
@@ -470,4 +477,31 @@ func shortErr(err error) string {
 		s = s[:120] + "…"
 	}
 	return s
+}
+
+// ingest downloads a message's attachments (the sender has passed the access
+// check by now) and converts them into message parts.
+func (g *Gateway) ingest(ctx context.Context, atts []channel.Attachment) []llm.Part {
+	if len(atts) == 0 {
+		return nil
+	}
+	saver := &attach.Saver{Root: filepath.Join(g.brain.Workspace().Root, "attachments")}
+	var parts []llm.Part
+	for _, a := range atts {
+		if a.Size > channel.MaxAttachmentBytes {
+			parts = append(parts, llm.Text(fmt.Sprintf("[attachment %s (%s) is too large; the limit is %s]",
+				a.Name, attach.Size(a.Size), attach.Size(channel.MaxAttachmentBytes))))
+			continue
+		}
+		fctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		data, err := a.Fetch(fctx)
+		cancel()
+		if err != nil {
+			g.log.Warn("attachment download failed", "name", a.Name, "err", err)
+			parts = append(parts, llm.Text(fmt.Sprintf("[attachment %s could not be downloaded: %v]", a.Name, err)))
+			continue
+		}
+		parts = append(parts, saver.Ingest(attach.File{Name: a.Name, MediaType: a.MediaType, Data: data})...)
+	}
+	return parts
 }

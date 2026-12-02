@@ -4,9 +4,11 @@
 package slack
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -92,7 +94,7 @@ func (a *Adapter) dispatch(ctx context.Context, client *socketmode.Client, evt s
 	switch ev := api.InnerEvent.Data.(type) {
 	case *slackevents.MessageEvent:
 		// Channel messages arrive as app_mention; here we take DMs only.
-		if ev.SubType != "" || ev.BotID != "" || ev.User == "" || ev.User == a.botID {
+		if (ev.SubType != "" && ev.SubType != "file_share") || ev.BotID != "" || ev.User == "" || ev.User == a.botID {
 			return
 		}
 		if !ev.IsIM() && !ev.IsMpIM() {
@@ -101,6 +103,7 @@ func (a *Adapter) dispatch(ctx context.Context, client *socketmode.Client, evt s
 		h.OnMessage(ctx, channel.Inbound{
 			Channel: "slack", ChatID: ev.Channel, ThreadID: ev.ThreadTimeStamp, MessageID: ev.TimeStamp,
 			UserID: ev.User, Text: a.clean(ev.Text), IsDM: ev.IsIM(), Mentioned: ev.IsIM() || strings.Contains(ev.Text, "<@"+a.botID+">"),
+			Attachments: a.attachments(ev.Message),
 		})
 	case *slackevents.AppMentionEvent:
 		if ev.BotID != "" || ev.User == a.botID {
@@ -113,6 +116,7 @@ func (a *Adapter) dispatch(ctx context.Context, client *socketmode.Client, evt s
 		h.OnMessage(ctx, channel.Inbound{
 			Channel: "slack", ChatID: ev.Channel, ThreadID: thread, MessageID: ev.TimeStamp,
 			UserID: ev.User, Text: a.clean(ev.Text), Mentioned: true,
+			Attachments: a.files(ev.Files),
 		})
 	case *slackevents.ReactionAddedEvent:
 		if ev.ItemUser != a.botID || ev.Item.Type != "message" {
@@ -156,4 +160,40 @@ func (a *Adapter) Check(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("slack rejected the bot token: %w", err)
 	}
 	return "@" + r.User + " in " + r.Team, nil
+}
+
+func (a *Adapter) attachments(m *slack.Msg) []channel.Attachment {
+	if m == nil {
+		return nil
+	}
+	return a.files(m.Files)
+}
+
+// files describes shared files; they are downloaded (with the bot token,
+// scope files:read) only if the gateway accepts the message.
+func (a *Adapter) files(fs []slack.File) []channel.Attachment {
+	var out []channel.Attachment
+	for _, f := range fs {
+		url := f.URLPrivateDownload
+		if url == "" {
+			url = f.URLPrivate
+		}
+		if url == "" {
+			continue
+		}
+		out = append(out, channel.Attachment{
+			Name: f.Name, MediaType: f.Mimetype, Size: int64(f.Size),
+			Fetch: channel.FetchURL(nil, url, http.Header{"Authorization": {"Bearer " + a.cfg.BotToken}}),
+		})
+	}
+	return out
+}
+
+// SendFile implements channel.FileSender (scope files:write).
+func (a *Adapter) SendFile(ctx context.Context, to channel.Target, f channel.OutFile, caption string) error {
+	_, err := a.api.UploadFileContext(ctx, slack.UploadFileParameters{
+		Reader: bytes.NewReader(f.Data), FileSize: len(f.Data), Filename: f.Name, Title: f.Name,
+		InitialComment: caption, Channel: to.ChatID, ThreadTimestamp: to.ThreadID,
+	})
+	return err
 }

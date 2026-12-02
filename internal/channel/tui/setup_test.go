@@ -66,7 +66,7 @@ func run(m *model, cmd tea.Cmd) {
 		var msg tea.Msg
 		select {
 		case msg = <-ch:
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(20 * time.Millisecond):
 			return
 		}
 		if msg == nil {
@@ -89,10 +89,14 @@ func press(m *model, s string) {
 		k = tea.KeyPressMsg{Code: tea.KeyEnter}
 	case "down":
 		k = tea.KeyPressMsg{Code: tea.KeyDown}
+	case "up":
+		k = tea.KeyPressMsg{Code: tea.KeyUp}
 	case "tab":
 		k = tea.KeyPressMsg{Code: tea.KeyTab}
 	case "esc":
 		k = tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "backspace":
+		k = tea.KeyPressMsg{Code: tea.KeyBackspace}
 	default:
 		for _, r := range s {
 			_, cmd := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
@@ -108,7 +112,7 @@ func plainFrame(m *model) string { return ansiRe.ReplaceAllString(frame(m), "") 
 
 func TestFirstRunSetupFlow(t *testing.T) {
 	ctl := &fakeControl{connected: map[string]bool{}, channels: map[string]map[string]string{}}
-	m := newModel(context.Background(), Info{Name: "Chewe", Version: "0.1.0"}, ctl, func(string) {})
+	m := newModel(context.Background(), Info{Name: "Chewe", Version: "0.1.0"}, ctl, func(string, []string, bool) {})
 	m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
 	m.Init() // onboarding: no provider yet → provider picker
 	if _, ok := m.dlg.(*picker); !ok {
@@ -172,7 +176,7 @@ func TestFirstRunSetupFlow(t *testing.T) {
 func TestPaletteAndForwarding(t *testing.T) {
 	ctl := &fakeControl{connected: map[string]bool{"nvidia": true}, model: "nvidia/x", channels: map[string]map[string]string{}}
 	var sent []string
-	m := newModel(context.Background(), Info{Name: "Chewe"}, ctl, func(s string) { sent = append(sent, s) })
+	m := newModel(context.Background(), Info{Name: "Chewe"}, ctl, func(s string, _ []string, _ bool) { sent = append(sent, s) })
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 28})
 
 	press(m, "/")

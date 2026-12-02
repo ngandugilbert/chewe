@@ -257,11 +257,13 @@ func (r *Router) tryModel(ctx context.Context, prov Provider, model string, req 
 			resp.Provider, resp.Model = prov.Name(), model
 			return resp, nil
 		}
+		if ctx.Err() != nil {
+			// Stopped by the caller: the partial output stays (it is kept as
+			// an interrupted reply), so no reset.
+			return nil, ctx.Err()
+		}
 		if emitted {
 			on(Event{Type: EventReset})
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
 		}
 		lastErr = err
 		e := AsError(err, prov.Name(), model)

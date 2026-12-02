@@ -20,7 +20,7 @@ func drive(t *testing.T, w, h int) (*model, *[]string) {
 	t.Helper()
 	var sent []string
 	m := newModel(context.Background(), Info{Name: "Chewe", Version: "0.1.0", Model: "smart → nvidia/nemotron", Memory: "3 memories", Workspace: `C:\Users\me\.chewe\workspace`}, nil,
-		func(s string) { sent = append(sent, s) })
+		func(s string, _ []string, _ bool) { sent = append(sent, s) })
 	m.Update(tea.WindowSizeMsg{Width: w, Height: h})
 	return m, &sent
 }
@@ -76,7 +76,7 @@ func TestConversationFlowAndLayout(t *testing.T) {
 		f := frame(m)
 		checkFits(t, "after reply", f, w, h)
 		plain := ansiRe.ReplaceAllString(f, "")
-		for _, want := range []string{"› You", "find the weather", "✓ web_fetch", "✗ memory_save", "sunny", "ready"} {
+		for _, want := range []string{"find the weather", "✓ web_fetch", "✗ memory_save", "sunny"} {
 			if !strings.Contains(plain, want) {
 				t.Errorf("%dx%d: frame missing %q", w, h, want)
 			}

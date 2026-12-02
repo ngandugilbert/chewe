@@ -1,9 +1,10 @@
 # local config holds your settings (secrets come from env vars, but keep it local)
 chewe.yaml
+.env
 *.exe
 /chewe
 .chewe/
 *.db
 *.db-wal
 *.db-shm
-graft/
+/graft/

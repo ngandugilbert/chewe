@@ -333,7 +333,7 @@ func (c *control) Channels() []tui.ChannelInfo {
 			Description: "DMs and @mentions in your workspace",
 			Help: "Create an app at https://api.slack.com/apps → enable Socket Mode (gives the xapp- app token,\n" +
 				"scope connections:write) → OAuth scopes: app_mentions:read, chat:write, im:history, im:read,\n" +
-				"im:write, reactions:read, users:read → Event subscriptions: app_mention, message.im,\n" +
+				"im:write, reactions:read, users:read, files:read, files:write → Event subscriptions: app_mention, message.im,\n" +
 				"reaction_added → install to workspace (gives the xoxb- bot token).",
 			Fields: []tui.Field{
 				{Key: "bot_token", Label: "Bot token", Hint: "xoxb-…", Secret: true},

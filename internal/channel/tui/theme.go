@@ -14,7 +14,6 @@ var (
 	colViolet = lipgloss.Color("#8B5CF6")
 	colIndigo = lipgloss.Color("#6366F1")
 	colTeal   = lipgloss.Color("#14B8A6")
-	colPink   = lipgloss.Color("#F472B6")
 	colAmber  = lipgloss.Color("#F59E0B")
 	colGreen  = lipgloss.Color("#22C55E")
 	colRed    = lipgloss.Color("#EF4444")
@@ -22,14 +21,12 @@ var (
 	colMuted  = lipgloss.Color("#9CA3AF")
 	colFaint  = lipgloss.Color("#6B7280")
 	colBorder = lipgloss.Color("#4B5563")
+	colUserBg = lipgloss.Color("#2D2A4A")
 )
 
 var (
-	styleUserLabel  = lipgloss.NewStyle().Foreground(colPink).Bold(true)
-	styleAgentLabel = lipgloss.NewStyle().Foreground(colTeal).Bold(true)
-	styleUserBody   = lipgloss.NewStyle().Foreground(colText).
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(colPink).PaddingLeft(1)
+	styleUserBody = lipgloss.NewStyle().Foreground(colText).
+			Background(colUserBg).Padding(0, 1)
 	styleLive = lipgloss.NewStyle().Foreground(colText).PaddingLeft(2)
 	styleSys  = lipgloss.NewStyle().Foreground(colMuted).
 			Border(lipgloss.NormalBorder(), false, false, false, true).
@@ -43,8 +40,8 @@ var (
 	styleStatus   = lipgloss.NewStyle().Foreground(colViolet).Bold(true)
 	styleKey      = lipgloss.NewStyle().Foreground(colText).Bold(true)
 	styleError    = lipgloss.NewStyle().Foreground(colRed)
+	styleQueue    = lipgloss.NewStyle().Foreground(colAmber).Bold(true)
 	styleInputBox = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colIndigo).Padding(0, 1)
-	styleInputDim = styleInputBox.BorderForeground(colBorder)
 )
 
 // banner is "CHEWE" in a block font.

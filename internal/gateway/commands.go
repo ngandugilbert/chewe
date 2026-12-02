@@ -76,9 +76,16 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 		say("Fresh start. I still remember what I've learned about you.")
 
 	case "stop":
-		if g.lanes.Cancel(key) {
+		running, dropped := g.lanes.Cancel(key)
+		for _, d := range dropped {
+			g.done(d) // queued messages are discarded with the reply
+		}
+		switch {
+		case running && len(dropped) > 0:
+			say("Stopped, and dropped %d queued message(s).", len(dropped))
+		case running:
 			say("Stopped.")
-		} else {
+		default:
 			say("I wasn't working on anything.")
 		}
 

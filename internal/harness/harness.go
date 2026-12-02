@@ -156,11 +156,28 @@ func (r *Runner) Run(ctx context.Context, t Turn) (*Result, error) {
 		Effort:    r.cfg.Effort,
 	}
 
+	// Keep the text of the step being streamed, so an interrupted reply can
+	// be recorded: the model then knows what it had already said.
+	var partial strings.Builder
+	onEvent := func(ev llm.Event) {
+		switch ev.Type {
+		case llm.EventTextDelta:
+			partial.WriteString(ev.Text)
+		case llm.EventReset:
+			partial.Reset()
+		}
+		t.Sink.Event(ev)
+	}
+
 	res := &Result{}
 	for step := 0; step < r.cfg.MaxSteps; step++ {
 		req.Messages = msgs
-		resp, err := r.provider.Stream(ctx, req, t.Sink.Event)
+		partial.Reset()
+		resp, err := r.provider.Stream(ctx, req, onEvent)
 		if err != nil {
+			if ctx.Err() != nil && !t.Ephemeral {
+				r.recordInterruption(ctx, sess.ID, partial.String())
+			}
 			return res, err
 		}
 		res.Steps++
@@ -213,7 +230,8 @@ func (r *Runner) persist(ctx context.Context, sessionID string, m llm.Message, e
 	if ephemeral {
 		return nil
 	}
-	_, err := r.store.AppendMessage(ctx, sessionID, m)
+	// File-backed attachments are stored as a path, not their bytes.
+	_, err := r.store.AppendMessage(ctx, sessionID, m.Dehydrated())
 	return err
 }
 
@@ -271,6 +289,7 @@ func (r *Runner) loadHistory(ctx context.Context, sess *store.Session, ephemeral
 	}
 	msgs := make([]llm.Message, 0, len(stored)+1)
 	for _, s := range stored {
+		s.Message.Hydrate()
 		msgs = append(msgs, s.Message)
 	}
 	if n := len(msgs); n > 0 && msgs[n-1].Role == llm.RoleAssistant {
@@ -337,8 +356,11 @@ func EstimateTokens(msgs []llm.Message) int {
 	for _, m := range msgs {
 		for _, p := range m.Parts {
 			n += len(p.Text) + len(p.Args) + len(p.Signature) + len(p.Redacted)
-			if p.Kind == llm.PartImage {
-				n += 6000
+			switch p.Kind {
+			case llm.PartImage:
+				n += 6000 // ~1500 tokens
+			case llm.PartDocument:
+				n += max(len(p.Data)/10, 8000) // ~1 token per 40 bytes of PDF
 			}
 		}
 	}
@@ -379,4 +401,24 @@ func (r *Runner) BackgroundModel() string {
 		return chat
 	}
 	return bg
+}
+
+// InterruptedMark ends a reply the user cut short.
+const InterruptedMark = "[interrupted by the user]"
+
+// recordInterruption stores the partial reply of a cancelled step, so the
+// next turn sees what was said before the user stopped it or sent a new
+// message. The turn's context is already cancelled; this write must not be.
+func (r *Runner) recordInterruption(ctx context.Context, sessionID, partial string) {
+	text := strings.TrimSpace(partial)
+	if text == "" {
+		text = InterruptedMark + " (before replying)"
+	} else {
+		text += "\n\n" + InterruptedMark
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := r.persist(wctx, sessionID, llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{llm.Text(text)}}, false); err != nil {
+		r.log.Warn("record interruption", "session", sessionID, "err", err)
+	}
 }

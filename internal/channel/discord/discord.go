@@ -5,6 +5,7 @@
 package discord
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -13,7 +14,6 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/chewe-ai/chewe/internal/channel"
-	"github.com/chewe-ai/chewe/internal/llm"
 )
 
 // Config for the Discord adapter.
@@ -71,9 +71,11 @@ func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 			IsDM: m.GuildID == "", Mentioned: mentioned,
 		}
 		for _, att := range m.Attachments {
-			if strings.HasPrefix(att.ContentType, "image/") {
-				in.Images = append(in.Images, llm.Part{Kind: llm.PartImage, URL: att.URL, MediaType: att.ContentType})
-			}
+			// Downloaded only if the gateway accepts the message.
+			in.Attachments = append(in.Attachments, channel.Attachment{
+				Name: att.Filename, MediaType: att.ContentType, Size: int64(att.Size),
+				Fetch: channel.FetchURL(nil, att.URL, nil),
+			})
 		}
 		h.OnMessage(ctx, in)
 	})
@@ -128,4 +130,15 @@ func (a *Adapter) Check(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("discord rejected the token: %w", err)
 	}
 	return "@" + u.Username, nil
+}
+
+// SendFile implements channel.FileSender.
+func (a *Adapter) SendFile(ctx context.Context, to channel.Target, f channel.OutFile, caption string) error {
+	msg := &discordgo.MessageSend{
+		Content:         caption,
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
+		Files:           []*discordgo.File{{Name: f.Name, ContentType: f.MediaType, Reader: bytes.NewReader(f.Data)}},
+	}
+	_, err := a.s.ChannelMessageSendComplex(to.ChatID, msg, discordgo.WithContext(ctx))
+	return err
 }

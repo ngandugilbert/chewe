@@ -7,6 +7,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 )
 
@@ -24,6 +25,7 @@ type PartKind string
 const (
 	PartText       PartKind = "text"
 	PartImage      PartKind = "image"
+	PartDocument   PartKind = "document" // a PDF: native where supported, else its extracted Text
 	PartToolCall   PartKind = "tool_call"
 	PartToolResult PartKind = "tool_result"
 	// PartThinking is model reasoning. Some providers require it to be sent
@@ -38,10 +40,14 @@ type Part struct {
 	// Text for PartText, PartThinking, and the textual body of PartToolResult.
 	Text string `json:"text,omitempty"`
 
-	// Image payload (PartImage). Either Data+MediaType or URL.
+	// Image/document payload. Either Data+MediaType or URL. When Path is
+	// set, Data is a copy of that local file: it is not stored with the
+	// message and is loaded again when the conversation is read back.
 	MediaType string `json:"media_type,omitempty"`
 	Data      []byte `json:"data,omitempty"`
 	URL       string `json:"url,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Name      string `json:"name,omitempty"` // original file name
 
 	// Tool call (PartToolCall) and the call a result answers (PartToolResult).
 	ToolCallID string          `json:"tool_call_id,omitempty"`
@@ -197,4 +203,42 @@ type Provider interface {
 	// Stream performs the call, emitting events as they arrive, and returns
 	// the assembled response. Errors should be *Error where classifiable.
 	Stream(ctx context.Context, req *Request, on EventFunc) (*Response, error)
+}
+
+// Hydrate loads Data for parts backed by a local file. A file that is gone
+// becomes a short note, so old conversations still load.
+func (m *Message) Hydrate() {
+	for i := range m.Parts {
+		p := &m.Parts[i]
+		if p.Path == "" || len(p.Data) > 0 || (p.Kind != PartImage && p.Kind != PartDocument) {
+			continue
+		}
+		data, err := os.ReadFile(p.Path) // #nosec G304 -- attachment saved by chewe itself
+		if err != nil {
+			*p = Text("[attachment " + p.Name + " is no longer available]")
+			continue
+		}
+		p.Data = data
+	}
+}
+
+// Dehydrated returns a copy without file-backed payloads, for storage.
+func (m Message) Dehydrated() Message {
+	out := Message{Role: m.Role, Parts: make([]Part, len(m.Parts))}
+	copy(out.Parts, m.Parts)
+	for i := range out.Parts {
+		if out.Parts[i].Path != "" {
+			out.Parts[i].Data = nil
+		}
+	}
+	return out
+}
+
+// DocumentText renders a document part as text, for models that can't read
+// the file itself.
+func DocumentText(p Part) string {
+	if strings.TrimSpace(p.Text) == "" {
+		return "[" + p.Name + ": no text could be extracted (it may be scanned images); a model that reads PDFs natively can see it]"
+	}
+	return "<document name=\"" + p.Name + "\">\n" + p.Text + "\n</document>"
 }

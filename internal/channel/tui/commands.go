@@ -47,6 +47,9 @@ func commands() []command {
 		{name: "jobs", desc: "scheduled tasks and reminders", group: groupMem},
 		{name: "cancel", args: "<id>", desc: "cancel a scheduled task", group: groupMem},
 
+		{name: "attach", args: "[path]", desc: "attach files (or drag them onto the window)", group: groupChat, run: cmdAttach},
+		{name: "paste", desc: "attach a screenshot or copied files from the clipboard (alt+v)", group: groupChat, run: cmdPaste},
+
 		{name: "help", desc: "list commands", group: groupApp, run: cmdHelp},
 		{name: "clear", desc: "clear the screen (ctrl+l)", group: groupApp, run: func(m *model, _ string) tea.Cmd { m.entries = nil; return nil }},
 		{name: "quit", desc: "exit (ctrl+c)", group: groupApp, run: func(*model, string) tea.Cmd { return tea.Quit }},
@@ -99,7 +102,7 @@ func (m *model) runCommand(line string) tea.Cmd {
 		m.refresh()
 		return cmd
 	}
-	return m.sendUser("/" + c.name + strings.TrimRight(" "+args, " "))
+	return m.sendUser(outgoing{text: "/" + c.name + strings.TrimRight(" "+args, " ")}, false)
 }
 
 func (m *model) noControl() bool {

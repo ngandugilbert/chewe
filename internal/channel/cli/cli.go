@@ -56,6 +56,7 @@ func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 		close(lines)
 	}()
 	n := 0
+	var pending []channel.Attachment
 	for {
 		fmt.Fprint(a.out, "\n> ")
 		select {
@@ -70,6 +71,18 @@ func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 			if line == "" {
 				continue
 			}
+			// "/attach <path>" adds a file to the next message.
+			if rest, ok := strings.CutPrefix(line, "/attach "); ok {
+				path := strings.Trim(strings.TrimSpace(rest), `"'`)
+				att, err := channel.LocalFile(path)
+				if err != nil {
+					fmt.Fprintf(a.out, "  · can't attach: %v", err)
+					continue
+				}
+				pending = append(pending, att)
+				fmt.Fprintf(a.out, "  · attached %s; it goes with your next message", att.Name)
+				continue
+			}
 			n++
 			// Drop stale "done" signals (a reply can signal twice) so we
 			// wait for *this* message's reply before reading the next line.
@@ -80,7 +93,9 @@ func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 			h.OnMessage(ctx, channel.Inbound{
 				Channel: "cli", ChatID: "terminal", MessageID: fmt.Sprint(n),
 				UserID: UserID, UserName: "you", Text: line, IsDM: true, Mentioned: true,
+				Attachments: pending,
 			})
+			pending = nil
 			// Wait for the reply before prompting again (with a ceiling, so
 			// commands that don't reply never block input).
 			select {
@@ -132,6 +147,15 @@ func (a *Adapter) Thinking(channel.Target, string) {}
 // Reset implements channel.Activity.
 func (a *Adapter) Reset(channel.Target) { a.notice("retrying…") }
 
+// Stopped implements channel.Activity.
+func (a *Adapter) Stopped(channel.Target) {
+	a.mu.Lock()
+	a.streaming = false
+	a.mu.Unlock()
+	a.notice("stopped")
+	a.signal()
+}
+
 // ToolStarted implements channel.Activity.
 func (a *Adapter) ToolStarted(_ channel.Target, name string) { a.notice("using " + name) }
 
@@ -158,4 +182,14 @@ func (a *Adapter) signal() {
 	case a.idle <- struct{}{}:
 	default:
 	}
+}
+
+// SendFile implements channel.FileSender: the file is already on this
+// machine, so show where.
+func (a *Adapter) SendFile(_ context.Context, _ channel.Target, f channel.OutFile, caption string) error {
+	if caption != "" {
+		a.notice(caption)
+	}
+	a.notice("file: " + f.Path)
+	return nil
 }

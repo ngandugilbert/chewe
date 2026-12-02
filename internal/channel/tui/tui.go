@@ -54,11 +54,19 @@ func (a *Adapter) MaxMessageLen() int { return 1 << 20 }
 // Start runs the interface until the user quits or ctx ends.
 func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 	var n atomic.Int64
-	submit := func(text string) {
-		h.OnMessage(ctx, channel.Inbound{
+	submit := func(text string, files []string, interrupt bool) {
+		in := channel.Inbound{Interrupt: interrupt,
 			Channel: "cli", ChatID: "terminal", MessageID: fmt.Sprint(n.Add(1)),
 			UserID: cli.UserID, UserName: "you", Text: text, IsDM: true, Mentioned: true,
-		})
+		}
+		for _, f := range files {
+			if att, err := channel.LocalFile(f); err == nil {
+				in.Attachments = append(in.Attachments, att)
+			} else {
+				in.Text += "\n[attachment " + f + " could not be read: " + err.Error() + "]"
+			}
+		}
+		h.OnMessage(ctx, in)
 	}
 	p := tea.NewProgram(newModel(ctx, a.info, a.ctl, submit), tea.WithContext(ctx))
 	a.program.Store(p)
@@ -71,7 +79,7 @@ func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 		return err
 	}
 	// The user quit: cancel any reply still being written, then close.
-	submit("!stop")
+	submit("!stop", nil, false)
 	return channel.ErrClosed
 }
 
@@ -101,6 +109,16 @@ func (a *Adapter) Thinking(_ channel.Target, text string) { a.send(thinkingMsg(t
 
 // Reset implements channel.Activity.
 func (a *Adapter) Reset(channel.Target) { a.send(resetMsg{}) }
+
+// SendFile implements channel.FileSender: the file is already on this
+// machine, so the interface shows it with its path.
+func (a *Adapter) SendFile(_ context.Context, _ channel.Target, f channel.OutFile, caption string) error {
+	a.send(fileMsg{file: f, caption: caption})
+	return nil
+}
+
+// Stopped implements channel.Activity.
+func (a *Adapter) Stopped(channel.Target) { a.send(stoppedMsg{}) }
 
 // ToolStarted implements channel.Activity.
 func (a *Adapter) ToolStarted(_ channel.Target, name string) { a.send(toolStartMsg(name)) }

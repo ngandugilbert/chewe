@@ -219,7 +219,7 @@ const Starter = `# Chewe configuration. Most settings can be changed from the ch
 agent:
   name: Chewe
   model: ""              # chosen with /model
-  background_model: ""   # used for compaction and learning; empty = same as model
+  background_model: ""   # used for memory and learning; empty = same as model
   max_tokens: 16384
 
 models:

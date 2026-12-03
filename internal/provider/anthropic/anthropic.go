@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -158,12 +159,7 @@ func (p *Provider) buildParams(req *llm.Request) (sdk.BetaMessageNewParams, erro
 
 // supportsServerFallback lists the model families that accept server-side refusal fallbacks.
 func supportsServerFallback(model string) bool {
-	for _, prefix := range []string{"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"} {
-		if model == prefix {
-			return true
-		}
-	}
-	return false
+	return slices.Contains([]string{"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}, model)
 }
 
 func toolParam(t llm.ToolSpec) (*sdk.BetaToolParam, error) {
@@ -312,8 +308,7 @@ func (p *Provider) toResponse(msg *sdk.BetaMessage) *llm.Response {
 }
 
 func (p *Provider) classify(err error, model string) error {
-	var apiErr *sdk.Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*sdk.Error](err); ok {
 		e := &llm.Error{Kind: llm.ClassifyStatus(apiErr.StatusCode), Provider: p.name, Model: model, Status: apiErr.StatusCode, Err: err}
 		if apiErr.Response != nil {
 			e.RetryAfter = retryAfter(apiErr.Response.Header)

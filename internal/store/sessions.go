@@ -22,7 +22,6 @@ type Session struct {
 	ThreadID     string
 	UserID       string
 	Model        string // per-session model override ("" = agent default)
-	Summary      string // rolling summary of compacted history
 	Epoch        int    // bumped by /new: older messages stay for audit but leave context
 	ReflectedSeq int64  // last message id the learning loop has processed
 	CreatedAt    time.Time
@@ -54,9 +53,9 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	var out Session
 	var c, u int64
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, slot, title, parent_id, channel, chat_id, thread_id, user_id, model, summary, epoch, reflected_seq, created_at, updated_at
+SELECT id, slot, title, parent_id, channel, chat_id, thread_id, user_id, model, epoch, reflected_seq, created_at, updated_at
 FROM sessions WHERE id = ?`, id).Scan(&out.ID, &out.Slot, &out.Title, &out.ParentID, &out.Channel, &out.ChatID, &out.ThreadID, &out.UserID,
-		&out.Model, &out.Summary, &out.Epoch, &out.ReflectedSeq, &c, &u)
+		&out.Model, &out.Epoch, &out.ReflectedSeq, &c, &u)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -73,9 +72,10 @@ func (s *Store) SetSessionModel(ctx context.Context, id, model string) error {
 	return err
 }
 
-// ResetSession starts a fresh context window: bumps the epoch and clears the summary.
+// ResetSession starts a fresh context window: bumps the epoch, which leaves
+// the old messages and observations behind.
 func (s *Store) ResetSession(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET epoch = epoch + 1, summary = '', updated_at = ? WHERE id = ?`, now(), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET epoch = epoch + 1, updated_at = ? WHERE id = ?`, now(), id)
 	return err
 }
 
@@ -138,35 +138,25 @@ func (s *Store) queryMessages(ctx context.Context, q string, args ...any) ([]Sto
 	return out, rows.Err()
 }
 
-// Compact marks messages up to and including uptoID as compacted and stores the new summary.
-func (s *Store) Compact(ctx context.Context, sessionID string, uptoID int64, summary string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE messages SET compacted = 1 WHERE session_id = ? AND id <= ?`, sessionID, uptoID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET summary = ?, updated_at = ? WHERE id = ?`, summary, now(), sessionID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // SetReflected records the last message id processed by the learning loop.
 func (s *Store) SetReflected(ctx context.Context, sessionID string, upto int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET reflected_seq = ? WHERE id = ?`, upto, sessionID)
 	return err
 }
 
-// SessionsToReflect lists sessions idle for at least idle with unreflected messages.
-func (s *Store) SessionsToReflect(ctx context.Context, idle time.Duration) ([]Session, error) {
+// SessionsToReflect lists sessions with unreflected messages that have been
+// idle for at least idle, or that have piled up busyAfter or more
+// unreflected messages (a busy conversation that never goes quiet).
+func (s *Store) SessionsToReflect(ctx context.Context, idle time.Duration, busyAfter int) ([]Session, error) {
 	cutoff := time.Now().Add(-idle).Unix()
+	if busyAfter <= 0 {
+		busyAfter = 1 << 30
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT s.id, s.reflected_seq FROM sessions s
-WHERE s.updated_at <= ? AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.id > s.reflected_seq)
-ORDER BY s.updated_at LIMIT 20`, cutoff)
+WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.id > s.reflected_seq)
+AND (s.updated_at <= ? OR (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.id > s.reflected_seq) >= ?)
+ORDER BY s.updated_at LIMIT 20`, cutoff, busyAfter)
 	if err != nil {
 		return nil, err
 	}

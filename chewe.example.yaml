@@ -8,11 +8,10 @@ log_level: info
 agent:
   name: Chewe
   model: smart                # model ref (provider/model) or an alias below
-  background_model: fast      # used for compaction and learning
+  background_model: fast      # used for memory (observing, reflecting) and learning
   effort: medium              # low | medium | high | max (providers map or ignore it)
   max_steps: 24               # model calls per turn
   max_tokens: 16384           # output cap per model call
-  compact_at_tokens: 120000
   concurrency: 4              # conversations processed in parallel
 
 models:
@@ -87,6 +86,13 @@ learning:
   enabled: true               # reflect on conversations and learn
   idle_minutes: 10            # reflect after a conversation is quiet this long
   learn_skills: true          # let the agent write reusable skills
+
+memory:                       # keeps long conversations inside the context window
+  observe_at_tokens: 30000    # recent messages above this are replaced by dated notes
+  reflect_at_tokens: 40000    # notes above this are condensed
+  buffer_every_tokens: 6000   # write notes in the background every this many new tokens (-1 = only when needed)
+  keep_recent_tokens: 6000    # newest messages always kept word for word
+  # For small-context models (e.g. 32k local models) try 12000 / 8000 / 3000 / 3000.
 
 heartbeat:
   every: ""                   # e.g. 30m to enable proactive check-ins

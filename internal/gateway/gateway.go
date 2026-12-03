@@ -126,11 +126,7 @@ func (g *Gateway) startLocked(c channel.Channel) {
 	}
 	ctx, cancel := context.WithCancel(g.runCtx)
 	g.stopCh[c.Name()] = cancel
-	g.chWG.Add(1)
-	go func() {
-		defer g.chWG.Done()
-		g.superviseChannel(ctx, c)
-	}()
+	g.chWG.Go(func() { g.superviseChannel(ctx, c) })
 }
 
 type sentInfo struct {
@@ -168,11 +164,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 		g.startLocked(c)
 	}
 	g.chMu.Unlock()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		g.runScheduler(ctx)
-	}()
+	wg.Go(func() { g.runScheduler(ctx) })
 
 	<-ctx.Done()
 	wg.Wait()
@@ -470,8 +462,7 @@ func (g *Gateway) rememberSent(ch string, ids []string, sessionID, text string) 
 }
 
 func shortErr(err error) string {
-	var e *llm.Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*llm.Error](err); ok {
 		return string(e.Kind)
 	}
 	s := err.Error()

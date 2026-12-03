@@ -165,6 +165,31 @@ CREATE TABLE kv (
   value TEXT NOT NULL
 );
 `,
+	// 4: observational memory replaces the single rolling summary. Existing
+	// summaries become the first reflection of their conversation.
+	`
+CREATE TABLE observations (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  epoch        INTEGER NOT NULL DEFAULT 0,
+  kind         TEXT NOT NULL,            -- observation | reflection
+  content      TEXT NOT NULL,
+  current_task TEXT NOT NULL DEFAULT '',
+  first_msg_id INTEGER NOT NULL DEFAULT 0,
+  last_msg_id  INTEGER NOT NULL DEFAULT 0,
+  tokens       INTEGER NOT NULL DEFAULT 0,
+  status       INTEGER NOT NULL DEFAULT 0, -- 0 buffered | 1 active | 2 superseded
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX observations_session ON observations(session_id, epoch, status, last_msg_id);
+INSERT INTO observations(session_id, epoch, kind, content, first_msg_id, last_msg_id, tokens, status, created_at)
+SELECT s.id, s.epoch, 'reflection', s.summary,
+  COALESCE((SELECT MIN(m.id) FROM messages m WHERE m.session_id = s.id AND m.epoch = s.epoch AND m.compacted = 1), 0),
+  COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.session_id = s.id AND m.epoch = s.epoch AND m.compacted = 1), 0),
+  length(s.summary) / 4, 1, s.updated_at
+FROM sessions s WHERE s.summary != '';
+UPDATE sessions SET summary = '';
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

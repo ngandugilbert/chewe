@@ -80,7 +80,7 @@ func twoConversations() *fakeControl {
 func TestLaunchContinuesTheConversation(t *testing.T) {
 	m := convModel(t, twoConversations())
 	f := plainFrame(m)
-	for _, want := range []string{"make it a week", "Continuing “Lisbon trip”", "Lisbon trip ·"} {
+	for _, want := range []string{"make it a week", "Continuing “Lisbon trip”"} {
 		if !strings.Contains(f, want) {
 			t.Fatalf("missing %q:\n%s", want, f)
 		}
@@ -172,7 +172,7 @@ func TestRename(t *testing.T) {
 	m := convModel(t, ctl)
 	press(m, "/rename Portugal in May")
 	press(m, "enter")
-	if ctl.active.title != "Portugal in May" || !strings.Contains(plainFrame(m), "Portugal in May ·") {
+	if ctl.active.title != "Portugal in May" {
 		t.Fatalf("title=%q\n%s", ctl.active.title, plainFrame(m))
 	}
 }

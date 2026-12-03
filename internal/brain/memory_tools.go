@@ -152,7 +152,7 @@ func Similarity(a, b string) float64 {
 
 func wordSet(s string) map[string]bool {
 	out := map[string]bool{}
-	for _, w := range strings.Fields(strings.ToLower(s)) {
+	for w := range strings.FieldsSeq(strings.ToLower(s)) {
 		w = strings.Trim(w, ".,;:!?\"'()[]")
 		if w != "" {
 			out[w] = true

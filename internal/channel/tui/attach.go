@@ -118,7 +118,7 @@ func pastedPaths(text string) ([]string, bool) {
 // is itself an existing path (spaces and all) stays whole.
 func splitPathList(text string) []string {
 	var out []string
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -289,7 +289,7 @@ $i.Save($env:CHEWE_CLIP, [System.Drawing.Imaging.ImageFormat]::Png)
 			return nil, fmt.Errorf("reading the clipboard: %w", err)
 		}
 		var files []string
-		for _, line := range strings.Split(strings.TrimSpace(string(res)), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(string(res)), "\n") {
 			if p, ok := strings.CutPrefix(strings.TrimSpace(line), "FILE|"); ok {
 				files = append(files, p)
 			}

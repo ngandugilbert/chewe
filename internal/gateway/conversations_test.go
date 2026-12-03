@@ -107,7 +107,7 @@ func TestConversationsNewResumeFork(t *testing.T) {
 	}
 }
 
-func TestForkKeepsSummaryOnlyWhenItFits(t *testing.T) {
+func TestForkKeepsObservationsThatFit(t *testing.T) {
 	g, _, _, _, ctx := newFileGateway(t)
 	sess, _ := g.session(ctx, term)
 	var ids []int64
@@ -118,12 +118,15 @@ func TestForkKeepsSummaryOnlyWhenItFits(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	if err := g.store.Compact(ctx, sess.ID, ids[1], "summary of a and b"); err != nil {
+	// "a b" are observed and out of context; "c" has a buffered observation.
+	ab, _ := g.store.AddObservation(ctx, store.Observation{SessionID: sess.ID, Content: "notes on a and b", FirstMsgID: ids[0], LastMsgID: ids[1]})
+	if err := g.store.ActivateObservations(ctx, sess.ID, []int64{ab}, ids[1]); err != nil {
 		t.Fatal(err)
 	}
+	g.store.AddObservation(ctx, store.Observation{SessionID: sess.ID, Content: "notes on c", FirstMsgID: ids[2], LastMsgID: ids[2]})
 	sess, _ = g.store.GetSession(ctx, sess.ID)
 
-	check := func(before int64, wantSummary string, wantLive int) {
+	check := func(before int64, wantActive string, wantBuffered, wantLive int) {
 		t.Helper()
 		id := "fork-" + string(rune('0'+before))
 		if err := g.store.ForkSession(ctx, sess, id, "f", before); err != nil {
@@ -131,13 +134,26 @@ func TestForkKeepsSummaryOnlyWhenItFits(t *testing.T) {
 		}
 		f, _ := g.store.GetSession(ctx, id)
 		live, _ := g.store.History(ctx, id)
-		if f.Summary != wantSummary || len(live) != wantLive || f.ReflectedSeq == 0 {
-			t.Fatalf("before=%d summary=%q live=%d reflected=%d", before, f.Summary, len(live), f.ReflectedSeq)
+		active, _ := g.store.Observations(ctx, id, store.ObsActive)
+		buffered, _ := g.store.Observations(ctx, id, store.ObsBuffered)
+		got := ""
+		for _, o := range active {
+			got += o.Content
+		}
+		if got != wantActive || len(buffered) != wantBuffered || len(live) != wantLive || f.ReflectedSeq == 0 {
+			t.Fatalf("before=%d active=%q buffered=%d live=%d reflected=%d", before, got, len(buffered), len(live), f.ReflectedSeq)
+		}
+		// Observations point at the fork's own messages.
+		for _, o := range append(active, buffered...) {
+			if o.LastMsgID != 0 && o.LastMsgID <= ids[3] {
+				t.Fatalf("observation still points at the original's messages: %+v", o)
+			}
 		}
 	}
-	check(0, "summary of a and b", 2)      // everything: summary + c, d
-	check(ids[3], "summary of a and b", 1) // before d: summary + c
-	check(ids[1], "", 1)                   // before b: the summary covers b, so a is live again
+	check(0, "notes on a and b", 1, 2)      // everything: notes + c, d
+	check(ids[3], "notes on a and b", 1, 1) // before d: notes + c
+	check(ids[2], "notes on a and b", 0, 0) // before c: just the notes
+	check(ids[1], "", 0, 1)                 // before b: the notes cover b, so a is live again
 }
 
 func TestConversationChatCommands(t *testing.T) {

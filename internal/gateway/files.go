@@ -72,7 +72,7 @@ func (g *Gateway) readWorkspaceFile(rel string) (channel.OutFile, error) {
 	if err != nil {
 		return channel.OutFile{}, err
 	}
-	mt := strings.Split(mime.TypeByExtension(filepath.Ext(rel)), ";")[0]
+	mt, _, _ := strings.Cut(mime.TypeByExtension(filepath.Ext(rel)), ";")
 	if mt == "" {
 		mt = http.DetectContentType(data)
 	}

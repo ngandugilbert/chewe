@@ -110,11 +110,19 @@ func (b *Brain) memoryList(ctx context.Context, kind string, limit int) string {
 		return ""
 	}
 	var sb strings.Builder
-	for _, m := range ms {
-		fmt.Fprintf(&sb, "- %s\n", m.Content)
+	for _, m := range ms { // most confident first, so a cut drops the least certain
+		line := fmt.Sprintf("- %s\n", m.Content)
+		if sb.Len()+len(line) > maxListChars {
+			break
+		}
+		sb.WriteString(line)
 	}
 	return sb.String()
 }
+
+// maxListChars bounds each memory list placed in the system prompt, which
+// is sent with every message.
+const maxListChars = 4000
 
 // TurnContext builds the dynamic context for one turn: the clock, where the
 // conversation is happening, and memories relevant to the message.
@@ -129,6 +137,11 @@ func (b *Brain) TurnContext(ctx context.Context, sess *store.Session, caller too
 	}
 
 	query := input.TextContent()
+	// Short follow-ups ("yes, do that") say little on their own; what the
+	// conversation is in the middle of says what they are about.
+	if task, _ := b.st.CurrentTask(ctx, sess.ID); task != "" && len(strings.Fields(query)) < 12 {
+		query += " " + task
+	}
 	if strings.TrimSpace(query) == "" {
 		return sb.String()
 	}

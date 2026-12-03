@@ -148,33 +148,6 @@ func TestDanglingToolCallIsRepaired(t *testing.T) {
 	}
 }
 
-func TestCompactionKeepsToolPairsTogether(t *testing.T) {
-	model := &fakeModel{}
-	r, st, sess := setup(t, model)
-	r.cfg.CompactAtTokens = 10
-	r.cfg.KeepRecentMessages = 3
-	ctx := context.Background()
-	big := strings.Repeat("x", 400)
-	for i := 0; i < 4; i++ {
-		st.AppendMessage(ctx, sess.ID, llm.UserText(big))
-		st.AppendMessage(ctx, sess.ID, llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{call("c", "echo", `{}`)}})
-		st.AppendMessage(ctx, sess.ID, llm.Message{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartToolResult, ToolCallID: "c", Text: "ok"}}})
-		st.AppendMessage(ctx, sess.ID, llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{llm.Text(big)}})
-	}
-	model.replies = []llm.Message{{Role: llm.RoleAssistant, Parts: []llm.Part{llm.Text("SUMMARY")}}}
-	if _, err := r.Run(ctx, Turn{Session: sess, Caller: tools.Caller{IsOwner: true}, Input: llm.UserText("next")}); err != nil {
-		t.Fatal(err)
-	}
-	turn := model.requests[1].Messages
-	if !strings.Contains(turn[0].TextContent(), "SUMMARY") {
-		t.Fatalf("summary prefix missing: %+v", turn[0])
-	}
-	// After the synthetic pair, history must resume at a real user turn.
-	if !isTurnStart(turn[2]) {
-		t.Fatalf("history resumed mid tool exchange: %+v", turn[2])
-	}
-}
-
 func TestLanesCollectBursts(t *testing.T) {
 	var mu sync.Mutex
 	var batches [][]int

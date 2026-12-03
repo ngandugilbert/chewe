@@ -93,8 +93,7 @@ func AsError(err error, provider, model string) *Error {
 	if err == nil {
 		return nil
 	}
-	var e *Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*Error](err); ok {
 		return e
 	}
 	kind := ErrUnknown

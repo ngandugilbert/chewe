@@ -87,8 +87,7 @@ func TestSendNowInterruptsAndKeepsContext(t *testing.T) {
 	g := New(Config{Channels: map[string]ChannelPolicy{"cli": {Owners: []string{"me"}, DMPolicy: PolicyOwner}}, Concurrency: 2},
 		runner, router, st, br, log, ch)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go g.Run(ctx)
 	time.Sleep(50 * time.Millisecond)
 

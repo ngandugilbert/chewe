@@ -104,13 +104,13 @@ func New(cfg *config.Config, opts Options, log *slog.Logger) (*App, error) {
 		reg.Register(builtin.Shell(wd, 0))
 	}
 	runner := harness.New(harness.Config{
-		Model:           cfg.Agent.Model,
-		CompactModel:    cfg.Agent.BackgroundModel,
-		MaxSteps:        cfg.Agent.MaxSteps,
-		MaxTokens:       cfg.Agent.MaxTokens,
-		Effort:          llm.Effort(cfg.Agent.Effort),
-		ToolTimeout:     time.Duration(cfg.Tools.TimeoutSeconds) * time.Second,
-		CompactAtTokens: cfg.Agent.CompactAtTokens,
+		Model:        cfg.Agent.Model,
+		CompactModel: cfg.Agent.BackgroundModel,
+		MaxSteps:     cfg.Agent.MaxSteps,
+		MaxTokens:    cfg.Agent.MaxTokens,
+		Effort:       llm.Effort(cfg.Agent.Effort),
+		ToolTimeout:  time.Duration(cfg.Tools.TimeoutSeconds) * time.Second,
+		Memory:       memoryConfig(cfg),
 	}, router, st, reg, br, log)
 
 	// Channel layer.
@@ -169,14 +169,15 @@ func New(cfg *config.Config, opts Options, log *slog.Logger) (*App, error) {
 	if ui != nil {
 		ui.SetControl(newControl(a))
 	}
-	if cfg.LearningEnabled() {
-		a.Learner = &brain.Learner{
-			Brain: br, Store: st, Provider: router, ModelFunc: runner.BackgroundModel,
-			IdleAfter:      time.Duration(cfg.Learning.IdleMinutes) * time.Minute,
-			IsOwnerSession: gw.IsOwnerSession,
-			DisableSkills:  cfg.Learning.LearnSkills != nil && !*cfg.Learning.LearnSkills,
-			Log:            log,
-		}
+	// The learner always runs, paused when learning is off, so /memory can
+	// switch it on and off without a restart.
+	a.Learner = &brain.Learner{
+		Brain: br, Store: st, Provider: router, ModelFunc: runner.BackgroundModel,
+		IdleAfter:      time.Duration(cfg.Learning.IdleMinutes) * time.Minute,
+		IsOwnerSession: gw.IsOwnerSession,
+		DisableSkills:  !cfg.LearnSkills(),
+		Paused:         !cfg.LearningEnabled(),
+		Log:            log,
 	}
 	return a, nil
 }
@@ -207,15 +208,23 @@ func policyOf(a config.AccessConfig) gateway.ChannelPolicy {
 func (a *App) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	if a.Learner != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			a.Learner.Run(ctx)
-		}()
+		wg.Go(func() { a.Learner.Run(ctx) })
 	}
 	err := a.Gateway.Run(ctx)
 	wg.Wait()
+	a.Runner.WaitBackground() // let in-flight observations finish before the store closes
 	return err
+}
+
+func memoryConfig(cfg *config.Config) harness.MemoryConfig {
+	observeAt, reflectAt := cfg.MemoryLimits()
+	return harness.MemoryConfig{
+		ObserveAtTokens:   observeAt,
+		BufferEveryTokens: cfg.Memory.BufferEveryTokens,
+		KeepRecentTokens:  cfg.Memory.KeepRecentTokens,
+		ReflectAtTokens:   reflectAt,
+		Location:          cfg.Location(),
+	}
 }
 
 // Close releases resources.

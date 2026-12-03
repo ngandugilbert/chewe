@@ -121,6 +121,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	defer func() { _ = tx.Rollback() }()
 	for _, q := range []string{
 		`DELETE FROM messages WHERE session_id = ?`,
+		`DELETE FROM observations WHERE session_id = ?`,
 		`DELETE FROM active_sessions WHERE session_id = ?`,
 		`DELETE FROM sessions WHERE id = ?`,
 	} {
@@ -153,35 +154,75 @@ func (s *Store) ForkSession(ctx context.Context, src *Session, newID, title stri
 	if before > 0 {
 		limit = before - 1
 	}
-	// The summary covers the compacted messages. It still applies when every
-	// compacted message is inside the fork; otherwise the fork starts
-	// uncompacted and the harness compacts it again when needed.
-	var lastCompacted sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM messages WHERE session_id = ? AND epoch = ? AND compacted = 1`,
-		src.ID, src.Epoch).Scan(&lastCompacted); err != nil {
-		return err
-	}
-	summary, keepCompacted := src.Summary, true
-	if lastCompacted.Valid && lastCompacted.Int64 > limit {
-		summary, keepCompacted = "", false
-	}
 
 	t := now()
 	if _, err := tx.ExecContext(ctx, `
-INSERT INTO sessions(id, slot, title, parent_id, channel, chat_id, thread_id, user_id, model, summary, epoch, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-		newID, cmp.Or(src.Slot, src.ID), title, src.ID, src.Channel, src.ChatID, src.ThreadID, src.UserID, src.Model, summary, t, t); err != nil {
+INSERT INTO sessions(id, slot, title, parent_id, channel, chat_id, thread_id, user_id, model, epoch, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		newID, cmp.Or(src.Slot, src.ID), title, src.ID, src.Channel, src.ChatID, src.ThreadID, src.UserID, src.Model, t, t); err != nil {
 		return fmt.Errorf("fork: %w", err)
 	}
-	compacted := "compacted"
-	if !keepCompacted {
-		compacted = "0"
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO messages(session_id, epoch, role, parts, compacted, created_at)
-SELECT ?, 0, role, parts, `+compacted+`, created_at FROM messages
-WHERE session_id = ? AND epoch = ? AND id <= ? ORDER BY id`, newID, src.ID, src.Epoch, limit); err != nil {
+
+	// Observations carry over while they lie wholly inside the fork. Active
+	// ones form a chronological chain; it is cut at the first that reaches
+	// past the fork point, and the messages after the kept part of the chain
+	// come back into context (the observer covers them again when needed).
+	obs, err := forkableObservations(ctx, tx, src)
+	if err != nil {
 		return err
+	}
+	var coveredUpTo int64 // messages up to here stay out of the fork's context
+	activeChain := true
+	var keep []int
+	for i, o := range obs {
+		if o.LastMsgID > limit {
+			if o.Status == ObsActive {
+				activeChain = false
+			}
+			continue
+		}
+		if o.Status == ObsActive {
+			if !activeChain {
+				continue
+			}
+			coveredUpTo = max(coveredUpTo, o.LastMsgID)
+		}
+		keep = append(keep, i)
+	}
+
+	// Copy messages one by one so observations can point at the new ids.
+	msgs, err := forkableMessages(ctx, tx, src, limit)
+	if err != nil {
+		return err
+	}
+	idMap := map[int64]int64{}
+	for _, m := range msgs {
+		compacted := 0
+		if m.compacted == 1 && m.id <= coveredUpTo {
+			compacted = 1
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO messages(session_id, epoch, role, parts, compacted, created_at) VALUES (?, 0, ?, ?, ?, ?)`,
+			newID, m.role, m.parts, compacted, m.created)
+		if err != nil {
+			return err
+		}
+		if idMap[m.id], err = res.LastInsertId(); err != nil {
+			return err
+		}
+	}
+	mapID := func(old int64) int64 {
+		if n, ok := idMap[old]; ok {
+			return n
+		}
+		return 0
+	}
+	for _, i := range keep {
+		o := obs[i]
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO observations(session_id, epoch, kind, content, current_task, first_msg_id, last_msg_id, tokens, status, created_at)
+VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`, newID, o.Kind, o.Content, o.CurrentTask, mapID(o.FirstMsgID), mapID(o.LastMsgID), o.Tokens, o.Status, o.CreatedAt.Unix()); err != nil {
+			return err
+		}
 	}
 	// Copied messages were already learned from in the original.
 	if _, err := tx.ExecContext(ctx, `
@@ -196,4 +237,54 @@ UPDATE sessions SET reflected_seq = COALESCE((SELECT MAX(id) FROM messages WHERE
 func (s *Store) ReplaceTitle(ctx context.Context, id, old, title string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET title = ? WHERE id = ? AND title = ?`, title, id, old)
 	return err
+}
+
+// forkableObservations are src's buffered and active observations, in
+// chronological order.
+func forkableObservations(ctx context.Context, tx *sql.Tx, src *Session) ([]Observation, error) {
+	rows, err := tx.QueryContext(ctx, `
+SELECT kind, content, current_task, first_msg_id, last_msg_id, tokens, status, created_at FROM observations
+WHERE session_id = ? AND epoch = ? AND status IN (0, 1) ORDER BY last_msg_id, id`, src.ID, src.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Observation
+	for rows.Next() {
+		var o Observation
+		var at int64
+		if err := rows.Scan(&o.Kind, &o.Content, &o.CurrentTask, &o.FirstMsgID, &o.LastMsgID, &o.Tokens, &o.Status, &at); err != nil {
+			return nil, err
+		}
+		o.CreatedAt = time.Unix(at, 0)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// forkRow is a message as copied by ForkSession.
+type forkRow struct {
+	id, created int64
+	role, parts string
+	compacted   int
+}
+
+// forkableMessages are src's messages up to limit, oldest first.
+func forkableMessages(ctx context.Context, tx *sql.Tx, src *Session, limit int64) ([]forkRow, error) {
+	rows, err := tx.QueryContext(ctx, `
+SELECT id, role, parts, compacted, created_at FROM messages
+WHERE session_id = ? AND epoch = ? AND id <= ? ORDER BY id`, src.ID, src.Epoch, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []forkRow
+	for rows.Next() {
+		var m forkRow
+		if err := rows.Scan(&m.id, &m.role, &m.parts, &m.compacted, &m.created); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }

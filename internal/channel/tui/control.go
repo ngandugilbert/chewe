@@ -49,6 +49,16 @@ type Control interface {
 	// DeleteConversation deletes a conversation ("" = the active one).
 	DeleteConversation(ctx context.Context, id string) error
 
+	// Memory describes how memory is set up, and the active conversation's notes.
+	Memory(ctx context.Context) (MemoryInfo, error)
+	// SetMemoryModel picks the model that writes notes, condenses them and
+	// learns ("" = the chat model).
+	SetMemoryModel(ref string) error
+	// SetMemoryBudget sets how much of the context window a conversation uses.
+	SetMemoryBudget(b MemoryBudget) error
+	// SetLearning turns learning on or off and tunes it.
+	SetLearning(l LearningSettings) error
+
 	// SetTheme saves the interface theme ("auto" or a theme id).
 	SetTheme(id string) error
 
@@ -119,4 +129,46 @@ type TranscriptMessage struct {
 	ID      int64
 	Message llm.Message
 	At      time.Time
+}
+
+// MemoryBudget is how much of the context window a conversation uses, in
+// (estimated) tokens.
+type MemoryBudget struct {
+	ObserveAt   int // recent messages above this are replaced by notes
+	ReflectAt   int // notes above this are condensed
+	BufferEvery int // notes are written in the background every this many new tokens (-1 = only when needed)
+	KeepRecent  int // newest messages always kept word for word
+}
+
+// LearningSettings control the learning loop.
+type LearningSettings struct {
+	Enabled     bool
+	IdleMinutes int // a conversation is reviewed once quiet this long
+	Skills      bool
+}
+
+// MemoryInfo describes the memory setup.
+type MemoryInfo struct {
+	Model       string // memory model as configured ("" = the chat model)
+	Resolved    string // what the memory model resolves to, for display
+	ChatModel   string
+	ModelWindow int // context window of the memory model in tokens (0 = unknown)
+	ChatWindow  int // context window of the chat model (0 = unknown)
+	Budget      MemoryBudget
+	Learning    LearningSettings
+	Memories    int // saved long-term memories
+	ProfileSize int // characters in USER.md
+	ProfileMax  int
+	// The active conversation.
+	Conversation ConversationMemory
+}
+
+// ConversationMemory is one conversation's notes.
+type ConversationMemory struct {
+	LiveTokens    int // messages still in context word for word
+	NoteTokens    int
+	NoteBlocks    int
+	Reflections   int
+	PendingBlocks int // notes written ahead, not yet in use
+	Task          string
 }

@@ -47,7 +47,7 @@ func cmdProfile(m *model, args string) tea.Cmd {
 
 // hasContent reports whether markdown has anything besides headings.
 func hasContent(md string) bool {
-	for _, l := range strings.Split(md, "\n") {
+	for l := range strings.SplitSeq(md, "\n") {
 		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
 			return true
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -224,8 +225,8 @@ func cmdFork(m *model, _ string) tea.Cmd {
 			return itemsMsg{err: errors.New("nothing to fork yet: say something first")}
 		}
 		items := []pickItem{{title: "Everything so far", value: "0", detail: "copy the whole conversation"}}
-		for i := len(prompts) - 1; i >= 0; i-- {
-			items = append(items, prompts[i])
+		for _, p := range slices.Backward(prompts) {
+			items = append(items, p)
 		}
 		return itemsMsg{items: items}
 	})

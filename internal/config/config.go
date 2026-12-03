@@ -3,6 +3,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ type Config struct {
 	Channels  ChannelsConfig            `yaml:"channels"`
 	Tools     ToolsConfig               `yaml:"tools"`
 	Learning  LearningConfig            `yaml:"learning"`
+	Memory    MemoryConfig              `yaml:"memory"`
 	Heartbeat HeartbeatConfig           `yaml:"heartbeat"`
 	UI        UIConfig                  `yaml:"ui"`
 }
@@ -40,11 +42,11 @@ type Config struct {
 type AgentConfig struct {
 	Name            string `yaml:"name"`
 	Model           string `yaml:"model"`            // ref or alias for conversations
-	BackgroundModel string `yaml:"background_model"` // ref or alias for compaction/learning
+	BackgroundModel string `yaml:"background_model"` // ref or alias for memory and learning
 	Effort          string `yaml:"effort"`           // low | medium | high | max
 	MaxSteps        int    `yaml:"max_steps"`
 	MaxTokens       int    `yaml:"max_tokens"`
-	CompactAtTokens int    `yaml:"compact_at_tokens"`
+	CompactAtTokens int    `yaml:"compact_at_tokens"` // deprecated: see MemoryConfig
 	Concurrency     int    `yaml:"concurrency"`
 }
 
@@ -110,6 +112,50 @@ type LearningConfig struct {
 	Enabled     *bool `yaml:"enabled"`
 	IdleMinutes int   `yaml:"idle_minutes"`
 	LearnSkills *bool `yaml:"learn_skills"`
+}
+
+// MemoryConfig tunes observational memory, which keeps long conversations
+// within the model's context window. Token counts are estimates; zero
+// values use the defaults.
+type MemoryConfig struct {
+	ObserveAtTokens   int `yaml:"observe_at_tokens"`   // recent messages above this become observations (default 30000)
+	BufferEveryTokens int `yaml:"buffer_every_tokens"` // observe in the background every this many new tokens (default observe/5; -1 = off)
+	KeepRecentTokens  int `yaml:"keep_recent_tokens"`  // newest messages kept word for word (default observe/5)
+	ReflectAtTokens   int `yaml:"reflect_at_tokens"`   // observations above this are condensed (default 40000)
+}
+
+// Validate checks that the memory settings make sense together. Zero
+// values mean "use the default" and are always fine.
+func (m MemoryConfig) Validate() error {
+	if m.ObserveAtTokens != 0 && m.ObserveAtTokens < 1000 {
+		return fmt.Errorf("observe at must be at least 1000 tokens")
+	}
+	if m.ReflectAtTokens != 0 && m.ReflectAtTokens < 1000 {
+		return fmt.Errorf("reflect at must be at least 1000 tokens")
+	}
+	observe := cmp.Or(m.ObserveAtTokens, 30_000)
+	if b := m.BufferEveryTokens; b != 0 && b != -1 && (b < 100 || b >= observe) {
+		return fmt.Errorf("notes every must be between 100 and %d tokens (below observe at), or -1 to write notes only when needed", observe-1)
+	}
+	if k := m.KeepRecentTokens; k < 0 || k >= observe {
+		return fmt.Errorf("keep recent must be below observe at (%d tokens)", observe)
+	}
+	return nil
+}
+
+// MemoryLimits returns the observe and reflect thresholds, honouring the
+// older agent.compact_at_tokens (a whole-history budget) when memory isn't set.
+func (c *Config) MemoryLimits() (observeAt, reflectAt int) {
+	observeAt, reflectAt = c.Memory.ObserveAtTokens, c.Memory.ReflectAtTokens
+	if legacy := c.Agent.CompactAtTokens; legacy > 0 {
+		if observeAt == 0 {
+			observeAt = min(30_000, legacy/2)
+		}
+		if reflectAt == 0 {
+			reflectAt = min(40_000, legacy/2)
+		}
+	}
+	return observeAt, reflectAt
 }
 
 // HeartbeatConfig controls proactive check-ins.
@@ -229,6 +275,9 @@ func (c *Config) Location() *time.Location {
 
 // LearningEnabled reports whether the learning loop runs (default true).
 func (c *Config) LearningEnabled() bool { return c.Learning.Enabled == nil || *c.Learning.Enabled }
+
+// LearnSkills reports whether the learner may write skills (default true).
+func (c *Config) LearnSkills() bool { return c.Learning.LearnSkills == nil || *c.Learning.LearnSkills }
 
 // StreamEdits reports whether replies stream by editing (default true).
 func (c *Config) StreamEdits() bool { return c.Channels.StreamEdits == nil || *c.Channels.StreamEdits }

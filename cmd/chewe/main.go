@@ -199,11 +199,11 @@ func learnNow(cfg *config.Config) error {
 		return err
 	}
 	defer a.Close()
-	if a.Learner == nil {
+	if !cfg.LearningEnabled() {
 		return fmt.Errorf("learning is disabled in config")
 	}
 	ctx := context.Background()
-	sessions, err := a.Store.SessionsToReflect(ctx, 0)
+	sessions, err := a.Store.SessionsToReflect(ctx, 0, 0)
 	if err != nil {
 		return err
 	}

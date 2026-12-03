@@ -74,6 +74,12 @@ func commands() []command {
 		{name: "profile", args: "[user|soul|agents|heartbeat]", desc: "what your assistant knows about you", group: groupMem, run: cmdProfile,
 			usage:    "Shows USER.md, the profile your assistant keeps about you and reads with every message. soul is its persona, agents your standing instructions, heartbeat what it checks on each heartbeat. Details live in memory: see /memories.",
 			examples: []string{"/profile", "/profile soul"}},
+		{name: "memory", args: "[status|model|budget|learning]", desc: "set up memory", group: groupMem, run: cmdMemory,
+			usage: "Without arguments, a menu opens. status shows how memory is set up and this conversation's notes. " +
+				"model picks the model that writes notes, condenses them and learns about you (like /model; \"chat\" = the same as the chat model). " +
+				"budget sets how much of the context window a conversation uses: pick a preset, fit it to your model, or set the numbers. " +
+				"learning turns learning on or off and sets when conversations are reviewed. Changes apply right away and are saved to the config.",
+			examples: []string{"/memory", "/memory status", "/memory model nvidia/meta/llama-3.3-70b-instruct", "/memory model chat", "/memory budget fit", "/memory budget small", "/memory learning off"}},
 		{name: "memories", args: "[query]", desc: "what it has learned about you", group: groupMem,
 			usage:    "Lists memories with their ids; add words to search them.",
 			examples: []string{"/memories", "/memories coffee"}},
@@ -311,50 +317,62 @@ func cmdModel(m *model, args string) tea.Cmd {
 }
 
 func (m *model) openModelPicker(provider, title string) tea.Cmd {
-	hint := "Fetched live from your providers. Type to search, e.g. “llama 70b” or “claude”."
-	pk := newPicker(title, hint, nil, func(m *model, it pickItem) tea.Cmd {
-		if err := m.ctl.SetModel(it.value); err != nil {
-			return func() tea.Msg { return opDoneMsg{err: err} }
-		}
-		return func() tea.Msg {
-			return opDoneMsg{then: func(m *model) tea.Cmd {
-				m.note(toneOK, "Default model is now "+m.ctl.Model()+". Say hello!")
-				return nil
-			}}
-		}
-	})
-	pk.loading = "fetching models…"
-	if provider != "" {
-		pk.loading = "fetching models from " + provider + "…"
-	}
-	pk.emptyText = "no models listed"
 	cur := m.ctl.Model()
 	if i := strings.Index(cur, " → "); i >= 0 {
 		cur = cur[i+len(" → "):]
 	}
-	pk.initialPick = cur
+	return m.modelPicker(modelPick{provider: provider, title: title, current: cur,
+		hint: "Fetched live from your providers. Type to search, e.g. “llama 70b” or “claude”.",
+		choose: func(m *model, ref string) tea.Cmd {
+			if err := m.ctl.SetModel(ref); err != nil {
+				return func() tea.Msg { return opDoneMsg{err: err} }
+			}
+			return func() tea.Msg {
+				return opDoneMsg{then: func(m *model) tea.Cmd {
+					m.note(toneOK, "Default model is now "+m.ctl.Model()+". Say hello!")
+					return nil
+				}}
+			}
+		}})
+}
+
+// modelPick configures a searchable list of the providers' models.
+type modelPick struct {
+	provider, title, hint, current string
+	extra                          []pickItem // shown before the models
+	choose                         func(m *model, ref string) tea.Cmd
+}
+
+func (m *model) modelPicker(o modelPick) tea.Cmd {
+	pk := newPicker(o.title, o.hint, nil, func(m *model, it pickItem) tea.Cmd { return o.choose(m, it.value) })
+	pk.loading = "fetching models…"
+	if o.provider != "" {
+		pk.loading = "fetching models from " + o.provider + "…"
+	}
+	pk.emptyText = "no models listed"
+	pk.initialPick = o.current
 	pk.custom = func(text string) (pickItem, bool) {
 		if !strings.Contains(text, "/") {
-			if provider == "" {
+			if o.provider == "" {
 				return pickItem{}, false
 			}
-			text = provider + "/" + text
+			text = o.provider + "/" + text
 		}
 		return pickItem{title: text, value: text}, true
 	}
 	m.dlg = pk
 	return m.background(45*time.Second, func(ctx context.Context) tea.Msg {
-		list, err := m.ctl.Models(ctx, provider)
+		list, err := m.ctl.Models(ctx, o.provider)
 		items := make([]pickItem, 0, len(list))
-		for _, o := range list {
-			it := pickItem{title: o.Ref, detail: strings.TrimSpace(o.Name + "  " + o.Detail), value: o.Ref}
-			if o.Ref == cur {
+		for _, opt := range list {
+			it := pickItem{title: opt.Ref, detail: strings.TrimSpace(opt.Name + "  " + opt.Detail), value: opt.Ref}
+			if opt.Ref == o.current {
 				it.badge = "current"
 			}
 			items = append(items, it)
 		}
 		sort.SliceStable(items, func(i, j int) bool { return items[i].title < items[j].title })
-		return itemsMsg{items: items, err: err}
+		return itemsMsg{items: append(append([]pickItem(nil), o.extra...), items...), err: err}
 	})
 }
 

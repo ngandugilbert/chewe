@@ -18,9 +18,13 @@ type profileOp struct {
 	Content string `json:"content"`
 }
 
-// applyProfile applies profile changes, skipping invalid ones.
-func (l *Learner) applyProfile(ops []profileOp) int {
+// applyProfile applies profile changes, skipping invalid ones. A change
+// that doesn't fit makes room first: the profile is condensed, with the
+// detail moved to memory, rather than the new information being dropped.
+func (l *Learner) applyProfile(ctx context.Context, ops []profileOp) int {
+	ws := l.Brain.Workspace()
 	n := 0
+	condensed := false
 	for _, op := range ops {
 		if strings.TrimSpace(op.Section) == "" {
 			continue
@@ -28,19 +32,118 @@ func (l *Learner) applyProfile(ops []profileOp) int {
 		if op.Mode == "" {
 			op.Mode = EditAppend
 		}
-		before := l.Brain.Workspace().Read(UserFile)
-		if _, err := l.Brain.Workspace().EditSection(SectionEdit{File: UserFile, Section: op.Section, Mode: op.Mode, Content: op.Content}); err != nil {
+		edit := SectionEdit{File: UserFile, Section: op.Section, Mode: op.Mode, Content: op.Content}
+		before := ws.Read(UserFile)
+		_, err := ws.EditSection(edit)
+		if errors.Is(err, ErrProfileTooLong) && !condensed {
+			condensed = true
+			if cerr := l.condenseProfile(ctx); cerr != nil {
+				l.Log.Warn("could not condense the profile", "err", cerr)
+			}
+			before = ws.Read(UserFile)
+			_, err = ws.EditSection(edit)
+		}
+		if err != nil {
 			l.Log.Warn("profile update skipped", "section", op.Section, "err", err)
 			continue
 		}
-		if l.Brain.Workspace().Read(UserFile) != before {
+		if ws.Read(UserFile) != before {
 			n++
 		}
 	}
 	if n > 0 {
 		l.Log.Info("updated the owner profile", "changes", n)
+		// Keep headroom, so the assistant's own edits mid-conversation fit.
+		if !condensed && len(ws.Read(UserFile)) > MaxProfileChars*85/100 {
+			if err := l.condenseProfile(ctx); err != nil {
+				l.Log.Warn("could not condense the profile", "err", err)
+			}
+		}
 	}
 	return n
+}
+
+// profileTargetChars is what condensing aims for, leaving room to grow.
+const profileTargetChars = MaxProfileChars * 6 / 10
+
+const condenseSystem = `You keep a personal AI assistant's owner profile short. The profile (USER.md) is read with every message and is near its size limit. Rewrite it to under %d characters.
+
+- Keep its sections (Basics, Work, People, Preferences, and any others it has). Short bullet lines, one item each.
+- Keep every essential: name and how to address them, location, timezone, languages, roles, main projects and clients, the people who matter most, standing preferences.
+- Merge overlapping lines and tighten wording. Don't invent or infer anything.
+- Move detail that isn't essential (specifics of projects, histories, secondary people, narrow preferences) out to memories, each a self-contained sentence, so nothing is lost.
+
+Output a single JSON object and nothing else:
+{"profile": [{"section": "Basics", "content": "- line\n- line"}], "memories": [{"kind": "fact|preference|note", "content": "..."}]}
+List every section with its complete new content; a section you leave out is kept as it is.`
+
+// condenseProfile shortens USER.md. Detail is saved to memory before the
+// sections are rewritten, so the rewrite never loses anything.
+func (l *Learner) condenseProfile(ctx context.Context) error {
+	ws := l.Brain.Workspace()
+	profile := ws.ForPrompt(UserFile)
+	if profile == "" {
+		return nil
+	}
+	resp, err := l.Provider.Stream(ctx, &llm.Request{
+		Model:     l.model(),
+		System:    []llm.SystemBlock{{Text: fmt.Sprintf(condenseSystem, profileTargetChars), Cache: true}},
+		Messages:  []llm.Message{llm.UserText(fmt.Sprintf("<profile chars=\"%d\">\n%s\n</profile>\n\nReturn the JSON object now.", len(profile), profile))},
+		MaxTokens: 8000,
+		Effort:    llm.EffortLow,
+	}, nil)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Profile []struct {
+			Section string `json:"section"`
+			Content string `json:"content"`
+		} `json:"profile"`
+		Memories []struct {
+			Kind    string `json:"kind"`
+			Content string `json:"content"`
+		} `json:"memories"`
+	}
+	if err := decodeJSONObject(resp.Message.TextContent(), &out); err != nil {
+		return fmt.Errorf("parse condensed profile: %w", err)
+	}
+	// Sections left out stay as they are, so measure the result, not the reply.
+	doc := parseMarkdown(stripComments(ws.Read(UserFile)))
+	for _, p := range out.Profile {
+		if i := doc.find(strings.TrimSpace(strings.TrimLeft(p.Section, "# "))); i >= 0 && strings.TrimSpace(p.Content) != "" {
+			doc.sections[i].body = strings.TrimSpace(p.Content)
+		}
+	}
+	if after := len(doc.String()); after >= len(ws.Read(UserFile)) {
+		return fmt.Errorf("condensed profile is not shorter (%d → %d characters)", len(ws.Read(UserFile)), after)
+	}
+
+	moved := 0
+	for _, m := range out.Memories {
+		kind := m.Kind
+		if !validKind(kind) || kind == store.KindLesson {
+			kind = store.KindNote
+		}
+		if strings.TrimSpace(m.Content) == "" || l.isDuplicate(ctx, kind, m.Content) {
+			continue
+		}
+		if _, err := l.Store.AddMemory(ctx, store.Memory{Kind: kind, Content: m.Content, Confidence: 0.8, Source: "profile-condense"}); err == nil {
+			moved++
+		}
+	}
+	changed := 0
+	for _, p := range out.Profile {
+		if strings.TrimSpace(p.Section) == "" || strings.TrimSpace(p.Content) == "" {
+			continue // never blank a section here
+		}
+		if _, err := ws.EditSection(SectionEdit{File: UserFile, Section: p.Section, Mode: EditReplace, Content: p.Content}); err == nil {
+			changed++
+		}
+	}
+	l.Log.Info("condensed the owner profile", "from_chars", len(profile), "to_chars", len(ws.ForPrompt(UserFile)),
+		"sections", changed, "moved_to_memory", moved)
+	return nil
 }
 
 const consolidatedKey = "brain.consolidated_at"
@@ -117,7 +220,12 @@ func (l *Learner) Consolidate(ctx context.Context) (int, error) {
 	if profile == "" {
 		profile = "(empty)"
 	}
-	prompt := "<profile>\n" + profile + "\n</profile>\n\n<memories>\n" + sb.String() + "</memories>\n\nReturn the JSON object now."
+	prompt := "<profile>\n" + profile + "\n</profile>\n\n<memories>\n" + sb.String() + "</memories>\n\n"
+	if len(profile) > MaxProfileChars/2 {
+		prompt += fmt.Sprintf("The profile is %d characters; it must stay well under %d. Don't let it grow: "+
+			"tighten the sections you change, and leave details in memories.\n\n", len(profile), MaxProfileChars)
+	}
+	prompt += "Return the JSON object now."
 
 	resp, err := l.Provider.Stream(ctx, &llm.Request{
 		Model:     l.model(),
@@ -140,7 +248,7 @@ func (l *Learner) Consolidate(ctx context.Context) (int, error) {
 	if err := decodeJSONObject(resp.Message.TextContent(), &out); err != nil {
 		return 0, fmt.Errorf("parse consolidation: %w", err)
 	}
-	n := l.applyProfile(out.Profile)
+	n := l.applyProfile(ctx, out.Profile)
 	for _, m := range out.Memories {
 		cur, ok := known[m.ID]
 		if !ok {

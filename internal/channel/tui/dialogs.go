@@ -27,6 +27,12 @@ type opDoneMsg struct {
 	then func(m *model) tea.Cmd // runs after the dialog closes on success
 }
 
+// callMsg runs fn on the UI loop when background work finishes, whatever
+// dialog is open.
+type callMsg struct {
+	fn func(m *model) tea.Cmd
+}
+
 // itemsMsg delivers a picker's asynchronously loaded items.
 type itemsMsg struct {
 	items []pickItem
@@ -235,7 +241,7 @@ func (p *picker) view(m *model, w, h int) string {
 	}
 	lines = append(lines, styleStatus.Render(title))
 	if p.hint != "" {
-		for _, l := range strings.Split(p.hint, "\n") {
+		for l := range strings.SplitSeq(p.hint, "\n") {
 			lines = append(lines, styleFaint.Render(ansi.Truncate(l, w, "…")))
 		}
 	}
@@ -403,7 +409,7 @@ func (f *form) view(m *model, w, h int) string {
 	var lines []string
 	lines = append(lines, styleStatus.Render(f.title), "")
 	if f.help != "" {
-		for _, l := range strings.Split(lipgloss.NewStyle().Width(w).Render(f.help), "\n") {
+		for l := range strings.SplitSeq(lipgloss.NewStyle().Width(w).Render(f.help), "\n") {
 			lines = append(lines, styleMuted.Render(l))
 		}
 		lines = append(lines, "")
@@ -430,7 +436,7 @@ func (f *form) view(m *model, w, h int) string {
 	case f.busy != "":
 		lines = append(lines, m.sp.View()+" "+styleStatus.Render(f.busy))
 	case f.err != "":
-		for _, l := range strings.Split(lipgloss.NewStyle().Width(w).Render("✗ "+f.err), "\n") {
+		for l := range strings.SplitSeq(lipgloss.NewStyle().Width(w).Render("✗ "+f.err), "\n") {
 			lines = append(lines, styleError.Render(l))
 		}
 	}

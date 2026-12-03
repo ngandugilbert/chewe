@@ -1,7 +1,8 @@
 // Package harness runs the agent loop: it assembles each request from the
 // session transcript and the AI layer's context, calls the model, executes
 // tool calls (in parallel, under policy and timeouts), persists every step so
-// a crash never corrupts a conversation, and compacts long histories.
+// a crash never corrupts a conversation, and keeps long conversations in
+// the context window with observational memory (see observe.go).
 package harness
 
 import (
@@ -36,15 +37,13 @@ type ContextBuilder interface {
 // Config tunes the loop.
 type Config struct {
 	Model        string        // default model ref or alias
-	CompactModel string        // model used to summarise history; default Model
+	CompactModel string        // background model for observing, reflecting and learning; default Model
 	MaxSteps     int           // model calls per turn; default 24
 	MaxTokens    int           // per call output cap; default 32000
 	Effort       llm.Effort    // default reasoning effort
 	ToolTimeout  time.Duration // per tool call; default 2m
-	// CompactAtTokens triggers compaction when the estimated history size
-	// exceeds it. Default 120k. KeepRecentMessages survive compaction (default 16).
-	CompactAtTokens    int
-	KeepRecentMessages int
+	// Memory tunes observational memory for long conversations.
+	Memory MemoryConfig
 }
 
 // Sink receives progress for one turn. All methods must be non-blocking.
@@ -89,6 +88,9 @@ type Runner struct {
 	tools    *tools.Registry
 	brain    ContextBuilder
 	log      *slog.Logger
+
+	memLocks sync.Map       // session id → *memLock
+	bg       sync.WaitGroup // background observation and reflection
 }
 
 // New builds a runner.
@@ -102,12 +104,7 @@ func New(cfg Config, provider llm.Provider, st *store.Store, reg *tools.Registry
 	if cfg.ToolTimeout <= 0 {
 		cfg.ToolTimeout = 2 * time.Minute
 	}
-	if cfg.CompactAtTokens <= 0 {
-		cfg.CompactAtTokens = 120_000
-	}
-	if cfg.KeepRecentMessages <= 0 {
-		cfg.KeepRecentMessages = 16
-	}
+	cfg.Memory.defaults()
 	if log == nil {
 		log = slog.Default()
 	}
@@ -125,16 +122,15 @@ func (r *Runner) Run(ctx context.Context, t Turn) (*Result, error) {
 		model = sess.Model
 	}
 
-	history, err := r.loadHistory(ctx, sess, t.Ephemeral)
+	stored, err := r.loadHistory(ctx, sess, t.Ephemeral)
 	if err != nil {
 		return nil, err
 	}
 	if !t.Ephemeral {
-		history, err = r.maybeCompact(ctx, sess, history)
-		if err != nil {
-			r.log.Warn("compaction failed; continuing with full history", "session", sess.ID, "err", err)
-		}
+		stored = r.prepareMemory(ctx, sess, stored)
+		defer r.afterTurn(ctx, sess.ID)
 	}
+	history := messagesOf(stored)
 
 	// Prepend per-turn context to the input and persist it as sent.
 	input := t.Input
@@ -142,7 +138,8 @@ func (r *Runner) Run(ctx context.Context, t Turn) (*Result, error) {
 		parts := append([]llm.Part{llm.Text(ContextTag + "\n" + extra + "\n</turn_context>")}, input.Parts...)
 		input = llm.Message{Role: input.Role, Parts: parts}
 	}
-	msgs := append(summaryPrefix(sess.Summary), history...)
+	msgs := append(r.observationPrefix(ctx, sess.ID), history...)
+	turnStart := len(msgs) // the current turn's messages begin here
 	msgs = append(msgs, input)
 	if err := r.persist(ctx, sess.ID, input, t.Ephemeral); err != nil {
 		return nil, err
@@ -170,10 +167,22 @@ func (r *Runner) Run(ctx context.Context, t Turn) (*Result, error) {
 	}
 
 	res := &Result{}
+	overflowRetried := false
 	for step := 0; step < r.cfg.MaxSteps; step++ {
 		req.Messages = msgs
 		partial.Reset()
 		resp, err := r.provider.Stream(ctx, req, onEvent)
+		if err != nil && isContextOverflow(err) && !overflowRetried && !t.Ephemeral && ctx.Err() == nil {
+			overflowRetried = true
+			if retry, ok := r.recoverOverflow(ctx, sess, msgs[turnStart:]); ok {
+				t.Sink.Event(llm.Event{Type: llm.EventReset})
+				turnStart = len(retry) - (len(msgs) - turnStart)
+				msgs = retry
+				req.Messages = msgs
+				partial.Reset()
+				resp, err = r.provider.Stream(ctx, req, onEvent)
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil && !t.Ephemeral {
 				r.recordInterruption(ctx, sess.ID, partial.String())
@@ -241,9 +250,7 @@ func (r *Runner) runTools(ctx context.Context, calls []llm.Part, t Turn, truncat
 	out := make([]llm.Part, len(calls))
 	var wg sync.WaitGroup
 	for i, c := range calls {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			text, err := r.runTool(ctx, c, t, truncated || invalid[c.ToolCallID])
 			part := llm.Part{Kind: llm.PartToolResult, ToolCallID: c.ToolCallID, ToolName: c.ToolName, Text: text}
 			if err != nil {
@@ -251,7 +258,7 @@ func (r *Runner) runTools(ctx context.Context, calls []llm.Part, t Turn, truncat
 				part.Text = err.Error()
 			}
 			out[i] = part
-		}()
+		})
 	}
 	wg.Wait()
 	return llm.Message{Role: llm.RoleUser, Parts: out}
@@ -282,18 +289,13 @@ func (r *Runner) runTool(ctx context.Context, c llm.Part, t Turn, truncated bool
 
 // loadHistory returns the session's live transcript, repairing a dangling
 // tool call left by a crash or cancellation mid-turn.
-func (r *Runner) loadHistory(ctx context.Context, sess *store.Session, ephemeral bool) ([]llm.Message, error) {
-	stored, err := r.store.History(ctx, sess.ID)
+func (r *Runner) loadHistory(ctx context.Context, sess *store.Session, ephemeral bool) ([]store.StoredMessage, error) {
+	stored, err := r.live(ctx, sess.ID)
 	if err != nil {
 		return nil, err
 	}
-	msgs := make([]llm.Message, 0, len(stored)+1)
-	for _, s := range stored {
-		s.Message.Hydrate()
-		msgs = append(msgs, s.Message)
-	}
-	if n := len(msgs); n > 0 && msgs[n-1].Role == llm.RoleAssistant {
-		if calls := msgs[n-1].ToolCalls(); len(calls) > 0 {
+	if n := len(stored); n > 0 && stored[n-1].Message.Role == llm.RoleAssistant {
+		if calls := stored[n-1].Message.ToolCalls(); len(calls) > 0 {
 			repair := llm.Message{Role: llm.RoleUser}
 			for _, c := range calls {
 				repair.Parts = append(repair.Parts, llm.Part{
@@ -301,13 +303,25 @@ func (r *Runner) loadHistory(ctx context.Context, sess *store.Session, ephemeral
 					IsError: true, Text: "interrupted: this tool call did not complete",
 				})
 			}
-			msgs = append(msgs, repair)
-			if err := r.persist(ctx, sess.ID, repair, ephemeral); err != nil {
-				return nil, err
+			if ephemeral {
+				stored = append(stored, store.StoredMessage{Message: repair, At: time.Now()})
+			} else {
+				id, err := r.store.AppendMessage(ctx, sess.ID, repair)
+				if err != nil {
+					return nil, err
+				}
+				stored = append(stored, store.StoredMessage{ID: id, Message: repair, At: time.Now()})
 			}
 		}
 	}
-	return msgs, nil
+	return stored, nil
+}
+
+// isContextOverflow reports whether the provider rejected a request for
+// exceeding the model's context window.
+func isContextOverflow(err error) bool {
+	var e *llm.Error
+	return errors.As(err, &e) && e.Kind == llm.ErrContextLength
 }
 
 // sanitizeToolArgs replaces tool-call arguments that are not a JSON object
@@ -337,19 +351,6 @@ func sanitizeToolArgs(m *llm.Message) map[string]bool {
 	return bad
 }
 
-// summaryPrefix renders the compaction summary as a synthetic opening
-// exchange. It changes only when compaction runs, so the request prefix stays
-// stable (and cacheable) between compactions.
-func summaryPrefix(summary string) []llm.Message {
-	if summary == "" {
-		return nil
-	}
-	return []llm.Message{
-		llm.UserText("<conversation_summary>\nEarlier parts of this conversation were condensed into these notes:\n\n" + summary + "\n</conversation_summary>"),
-		{Role: llm.RoleAssistant, Parts: []llm.Part{llm.Text("Noted — I have the context from earlier in our conversation.")}},
-	}
-}
-
 // EstimateTokens is a cheap, provider-neutral size estimate (~4 chars/token).
 func EstimateTokens(msgs []llm.Message) int {
 	n := 0
@@ -372,8 +373,8 @@ func StripContext(text string) string {
 	if !strings.HasPrefix(text, ContextTag) {
 		return text
 	}
-	if i := strings.Index(text, "</turn_context>"); i >= 0 {
-		return strings.TrimSpace(text[i+len("</turn_context>"):])
+	if _, after, ok := strings.Cut(text, "</turn_context>"); ok {
+		return strings.TrimSpace(after)
 	}
 	return text
 }

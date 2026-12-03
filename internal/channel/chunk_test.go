@@ -9,7 +9,7 @@ import (
 func TestChunkRespectsLimitAndFences(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("Intro paragraph.\n\n```go\n")
-	for i := 0; i < 80; i++ {
+	for range 80 {
 		b.WriteString("fmt.Println(\"line of code number something\")\n")
 	}
 	b.WriteString("```\n\nOutro ünïcödé text.")

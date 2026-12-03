@@ -43,7 +43,7 @@ Four layers, each depending only on the one below it:
 
 **Provider layer.** Everything above speaks `llm.Message`/`llm.Request`; no vendor type leaks out. Models are addressed as `provider/model` or an alias (`smart`, `fast`). The router retries transient errors with backoff (honouring `Retry-After`), walks a fallback chain across providers on outages or refusals, and opens a per-provider circuit breaker after repeated failures. When a retry discards streamed text it emits a `reset` event so channels clear the partial output. Adding a provider means implementing one interface: `Stream(ctx, req, onEvent) (*Response, error)`.
 
-**Harness layer.** Runs the loop: build request → stream → run tool calls in parallel (per-call timeout, panic recovery, schema-strict args) → feed results back. Every message is persisted as it happens. A crash mid-turn is repaired on the next turn (missing tool results get synthetic error results), malformed tool JSON is sanitised before storage. History is append-only, so prompt caches stay valid. Long conversations are compacted into a summary at a clean turn boundary. Lanes run each conversation in order while conversations run in parallel, and messages that arrive while the agent is busy are merged into one turn.
+**Harness layer.** Runs the loop: build request → stream → run tool calls in parallel (per-call timeout, panic recovery, schema-strict args) → feed results back. Every message is persisted as it happens. A crash mid-turn is repaired on the next turn (missing tool results get synthetic error results), malformed tool JSON is sanitised before storage. History is append-only, so prompt caches stay valid. Long conversations stay inside the context window with observational memory (below). Lanes run each conversation in order while conversations run in parallel, and messages that arrive while the agent is busy are merged into one turn.
 
 **AI layer.** What the assistant knows lives in two places, and each thing goes in exactly one:
 
@@ -60,6 +60,59 @@ The assistant edits the files section by section with its `profile_update` tool.
 The **learner** reviews each conversation once it goes quiet, together with your 👍/👎 reactions. It updates your profile, adds, corrects or retires memories, writes lessons from corrections, and saves reusable procedures as skills. Once a day, when anything changed, it also **consolidates**: essentials that ended up in memory move into your profile, duplicates are merged, and contradictions resolve in favour of the newest information. `/profile` shows what it knows about you (`/profile soul` its persona). Strangers never see your profile, memories or owner-only tools.
 
 **Channel layer.** Adapters implement `Start`/`Send` (plus optional typing, live edits, raw deltas). The gateway handles access (owner list; strangers get a pairing code you approve), group behaviour (answer when mentioned), chat commands, streaming replies by editing one message, reconnecting with backoff, scheduled tasks the agent creates itself, and an optional heartbeat that checks in only when something needs you.
+
+## Long conversations
+
+A conversation can run for weeks without outgrowing the model's context
+window. Chewe keeps it the way a person keeps notes:
+
+```
+ system prompt   soul, profile, instructions, lessons   (stable, cached)
+ observations    dated notes on the earlier conversation (grows at the end)
+ recent messages word for word
+ your message
+```
+
+- **Observer.** After a turn, once about 6k tokens of new messages have
+  piled up, a background model writes dated notes on them, marked 🔴
+  critical (facts, decisions, promises, deadlines, open requests,
+  corrections), 🟡 useful context and 🟢 minor, with relative dates resolved
+  ("Friday (meaning 2026-12-11)") and the task in progress. Nothing waits for it.
+- **Activation.** When recent messages pass 30k tokens, the notes take their
+  place, keeping the newest ~6k tokens word for word and always cutting
+  between turns. This needs no model call. Only when the background work has
+  fallen behind (past 36k tokens) does a turn wait for the observer.
+- **Reflector.** When the notes pass 40k tokens they are rewritten shorter:
+  related notes merged, the current state kept where things changed,
+  finished work condensed to a line. A rewrite that isn't shorter is discarded.
+- **Safety net.** If a provider still says a request is too long, Chewe
+  observes everything before the current turn, trims large tool output,
+  and retries once.
+
+The full transcript is always kept (`/resume`, `/fork` and the learner read
+it); only the model's view is condensed. The notes stay with their
+conversation: `/new` starts clean, and `/fork` carries over the notes that
+lie wholly before the fork point. What should outlive a conversation moves to
+your profile and memories through the learner. It reviews long or busy
+conversations in chunks, so none of it is skipped. When your profile nears its
+size limit, the learner condenses it and moves the details to memory, instead
+of dropping new information.
+
+### Setting it up: `/memory`
+
+Type `/memory` in the terminal for a menu. Every change applies right away
+and is saved to the config.
+
+| Command | |
+|---|---|
+| `/memory status` | how memory is set up, with warnings if something won't fit, and this conversation's notes: how much is word for word, how much is notes, and the task in progress |
+| `/memory model [provider/model\|chat]` | the model that writes notes, condenses them and learns about you. Without a model, the providers' live lists open to search, as with `/model`; `chat` uses the chat model. A fast, inexpensive model with 128k+ context works best |
+| `/memory budget [fit\|large\|standard\|medium\|small\|tiny\|custom]` | how much of the context window a conversation uses. `fit` sizes it to your chat model's context window; the presets match 200k, 128k (default), 64k, 32k and 8–16k windows; `custom` sets each number |
+| `/memory learning [on\|off]` | turn learning on or off; without an argument, also set how long a conversation must be quiet before it is reviewed, and whether skills are saved |
+
+The same settings live in the config, under `agent.background_model`,
+`memory:` (`observe_at_tokens`, `reflect_at_tokens`, `buffer_every_tokens`,
+`keep_recent_tokens`) and `learning:`.
 
 ## Talking while it works
 
@@ -155,6 +208,7 @@ command and key, and `/help <command>` explains one, with examples.
 | `/channels`, `/disconnect` | see / stop channels |
 | `/pending`, `/approve <code>` | let people who asked talk to your assistant |
 | `/attach [path]`, `/paste` | attach files or a clipboard screenshot |
+| `/memory [status\|model\|budget\|learning]` | set up memory: the memory model, context budget and learning |
 | `/theme [name]` | change the colour theme, with live preview |
 
 These also work in every channel: `/new` `/conversations` `/resume <n>`

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -205,9 +206,7 @@ func (p *Provider) encodeRequest(body chatRequest) ([]byte, error) {
 		delete(m, "max_completion_tokens")
 		m[p.cfg.MaxTokensParam] = v
 	}
-	for k, v := range p.cfg.ExtraBody {
-		m[k] = v
-	}
+	maps.Copy(m, p.cfg.ExtraBody)
 	return json.Marshal(m)
 }
 

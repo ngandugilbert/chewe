@@ -66,7 +66,7 @@ func splitPoint(s string, budget int) int {
 // fenceStateAfter tracks ``` fences through piece, starting from open.
 func fenceStateAfter(open, piece string) string {
 	state := open
-	for _, line := range strings.Split(piece, "\n") {
+	for line := range strings.SplitSeq(piece, "\n") {
 		t := strings.TrimSpace(line)
 		if strings.HasPrefix(t, "```") {
 			if state == "" {

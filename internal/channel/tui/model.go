@@ -216,6 +216,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.pasteText(msg.Content)
 
+	case callMsg:
+		cmd := msg.fn(m)
+		m.refresh()
+		return m, cmd
+
 	case itemsMsg, opDoneMsg:
 		if m.dlg != nil {
 			return m, m.updateDialog(msg)
@@ -833,7 +838,7 @@ func (m *model) footer() string {
 	case m.busy():
 		return m.footerWith([][2]string{{"enter", "queue"}, {"ctrl+s", "send now"}, {"esc", "stop"}})
 	}
-	return m.footerWith([][2]string{{"/", "commands"}, {"/help", "for keys"}})
+	return m.footerWith(nil)
 }
 
 func (m *model) footerWith(hints [][2]string) string {
@@ -843,9 +848,6 @@ func (m *model) footerWith(hints [][2]string) string {
 	}
 	sep := styleFaint.Render(" · ")
 	right := styleFaint.Render(m.modelLabel() + " ")
-	if m.convTitle != "" {
-		right = styleMuted.Render(oneLine(m.convTitle, 32)) + styleFaint.Render(" · ") + right
-	}
 	for len(parts) > 1 && lipgloss.Width(" "+strings.Join(parts, sep))+lipgloss.Width(right)+1 > m.width {
 		if lipgloss.Width(right) > 0 && lipgloss.Width(" "+strings.Join(parts, sep))+1 <= m.width {
 			right = "" // drop the model name before dropping hints

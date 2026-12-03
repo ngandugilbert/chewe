@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -304,12 +305,10 @@ func (c *control) Models(ctx context.Context, provider string) ([]tui.ModelOptio
 	results := make([]result, len(names))
 	var wg sync.WaitGroup
 	for i, n := range names {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			list, err := c.listModels(ctx, n)
 			results[i] = result{n, list, err}
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -517,12 +516,7 @@ func (c *control) DisconnectChannel(id string) error {
 }
 
 func containsStr(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 // probeModel picks a chat model to test a key against.

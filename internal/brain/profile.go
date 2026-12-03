@@ -1,6 +1,7 @@
 package brain
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,10 @@ const (
 // MaxProfileChars caps an identity file: it is sent with every message, so
 // it has to stay a summary. Details belong in memory.
 const MaxProfileChars = 8000
+
+// ErrProfileTooLong is returned when an edit would take an identity file
+// past MaxProfileChars.
+var ErrProfileTooLong = errors.New("profile too long")
 
 // profileFiles maps the names the agent uses to files.
 var profileFiles = map[string]string{
@@ -108,8 +113,8 @@ func (w *Workspace) EditSection(e SectionEdit) (string, error) {
 
 	after := doc.String()
 	if len(after) > MaxProfileChars {
-		return "", fmt.Errorf("%s would be %d characters; the limit is %d because it is read with every message. "+
-			"Condense it (replace sections with shorter summaries) and keep details in memory instead", e.File, len(after), MaxProfileChars)
+		return "", fmt.Errorf("%w: %s would be %d characters; the limit is %d because it is read with every message. "+
+			"Condense it (replace sections with shorter summaries) and keep details in memory instead", ErrProfileTooLong, e.File, len(after), MaxProfileChars)
 	}
 	if after == before {
 		if i >= 0 {
@@ -196,7 +201,7 @@ func (w *Workspace) IsBlank(name string) bool {
 // comments), for checking whether something is already recorded there.
 func (w *Workspace) Lines(name string) []string {
 	var out []string
-	for _, l := range strings.Split(stripComments(w.Read(name)), "\n") {
+	for l := range strings.SplitSeq(stripComments(w.Read(name)), "\n") {
 		l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "-*"))
 		if l != "" && !strings.HasPrefix(l, "#") {
 			out = append(out, l)
@@ -229,7 +234,7 @@ func parseMarkdown(s string) mdDoc {
 		body = nil
 	}
 	inCode := false
-	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "```") {
 			inCode = !inCode
 		}
@@ -292,14 +297,14 @@ func stripComments(s string) string { return commentRe.ReplaceAllString(s, "") }
 // appendNew adds the lines of add that aren't already in body.
 func appendNew(body, add string) string {
 	have := map[string]bool{}
-	for _, l := range strings.Split(body, "\n") {
+	for l := range strings.SplitSeq(body, "\n") {
 		have[normLine(l)] = true
 	}
 	lines := []string{}
 	if strings.TrimSpace(body) != "" {
 		lines = append(lines, strings.TrimRight(body, "\n"))
 	}
-	for _, l := range strings.Split(add, "\n") {
+	for l := range strings.SplitSeq(add, "\n") {
 		if strings.TrimSpace(l) == "" || have[normLine(l)] {
 			continue
 		}
@@ -313,7 +318,7 @@ func removeLines(body, match string) (string, int) {
 	m := strings.ToLower(strings.TrimSpace(match))
 	var kept []string
 	n := 0
-	for _, l := range strings.Split(body, "\n") {
+	for l := range strings.SplitSeq(body, "\n") {
 		if strings.Contains(strings.ToLower(l), m) {
 			n++
 			continue

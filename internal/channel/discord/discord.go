@@ -54,30 +54,12 @@ func (a *Adapter) MaxMessageLen() int { return 1900 }
 // Start implements channel.Channel.
 func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 	remove1 := a.s.AddHandler(func(s *discordgo.Session, m *discordgo.MessageCreate) {
-		if m.Author == nil || m.Author.Bot || s.State.User == nil || m.Author.ID == s.State.User.ID {
+		if s.State.User == nil {
 			return
 		}
-		me := s.State.User.ID
-		mentioned := m.GuildID == ""
-		for _, u := range m.Mentions {
-			if u.ID == me {
-				mentioned = true
-			}
+		if in, ok := inbound(s.State.User.ID, m); ok {
+			h.OnMessage(ctx, in)
 		}
-		text := strings.NewReplacer("<@"+me+">", "", "<@!"+me+">", "").Replace(m.Content)
-		in := channel.Inbound{
-			Channel: "discord", ChatID: m.ChannelID, MessageID: m.ID,
-			UserID: m.Author.ID, UserName: m.Author.Username, Text: strings.TrimSpace(text),
-			IsDM: m.GuildID == "", Mentioned: mentioned,
-		}
-		for _, att := range m.Attachments {
-			// Downloaded only if the gateway accepts the message.
-			in.Attachments = append(in.Attachments, channel.Attachment{
-				Name: att.Filename, MediaType: att.ContentType, Size: int64(att.Size),
-				Fetch: channel.FetchURL(nil, att.URL, nil),
-			})
-		}
-		h.OnMessage(ctx, in)
 	})
 	defer remove1()
 
@@ -97,6 +79,34 @@ func (a *Adapter) Start(ctx context.Context, h channel.Handler) error {
 	a.log.Info("discord connected", "bot", a.s.State.User.Username)
 	<-ctx.Done()
 	return a.s.Close()
+}
+
+// inbound turns a Discord message into one for the gateway; ok is false
+// for messages from bots, including this one (me is its user id).
+func inbound(me string, m *discordgo.MessageCreate) (in channel.Inbound, ok bool) {
+	if m == nil || m.Message == nil || m.Author == nil || m.Author.Bot || m.Author.ID == me {
+		return in, false
+	}
+	mentioned := m.GuildID == ""
+	for _, u := range m.Mentions {
+		if u != nil && u.ID == me {
+			mentioned = true
+		}
+	}
+	text := strings.NewReplacer("<@"+me+">", "", "<@!"+me+">", "").Replace(m.Content)
+	in = channel.Inbound{
+		Channel: "discord", ChatID: m.ChannelID, MessageID: m.ID,
+		UserID: m.Author.ID, UserName: m.Author.Username, Text: strings.TrimSpace(text),
+		IsDM: m.GuildID == "", Mentioned: mentioned,
+	}
+	for _, att := range m.Attachments {
+		// Downloaded only if the gateway accepts the message.
+		in.Attachments = append(in.Attachments, channel.Attachment{
+			Name: att.Filename, MediaType: att.ContentType, Size: int64(att.Size),
+			Fetch: channel.FetchURL(nil, att.URL, nil),
+		})
+	}
+	return in, true
 }
 
 // Send implements channel.Channel.

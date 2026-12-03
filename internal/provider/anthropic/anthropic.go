@@ -340,6 +340,11 @@ func (p *Provider) toResponse(msg *sdk.BetaMessage) *llm.Response {
 func (p *Provider) classify(err error, model string) error {
 	if apiErr, ok := errors.AsType[*sdk.Error](err); ok {
 		e := &llm.Error{Kind: llm.ClassifyStatus(apiErr.StatusCode), Provider: p.name, Model: model, Status: apiErr.StatusCode, Err: err}
+		if apiErr.StatusCode < 400 {
+			// An "error" event inside a 200 stream: the HTTP status says
+			// nothing, the error type says what happened.
+			e.Kind = streamErrorKind(err.Error())
+		}
 		if apiErr.Response != nil {
 			e.RetryAfter = retryAfter(apiErr.Response.Header)
 			if apiErr.Response.Header.Get("x-should-retry") == "false" && e.Retryable() {
@@ -356,6 +361,22 @@ func (p *Provider) classify(err error, model string) error {
 		return &llm.Error{Kind: llm.ErrOverloaded, Provider: p.name, Model: model, Err: err}
 	}
 	return llm.AsError(err, p.name, model)
+}
+
+// streamErrorKind classifies an error event sent mid-stream by its type.
+func streamErrorKind(msg string) llm.ErrorKind {
+	switch {
+	case strings.Contains(msg, "overloaded_error"):
+		return llm.ErrOverloaded
+	case strings.Contains(msg, "rate_limit_error"):
+		return llm.ErrRateLimit
+	case strings.Contains(msg, "invalid_request_error"):
+		if strings.Contains(strings.ToLower(msg), "prompt is too long") {
+			return llm.ErrContextLength
+		}
+		return llm.ErrInvalidRequest
+	}
+	return llm.ErrServer // api_error and anything unknown: the stream broke on their side
 }
 
 func retryAfter(h http.Header) time.Duration {

@@ -23,6 +23,7 @@ archives:
         formats: [zip]
     files:
       - README.md
+      - IMPLEMENTATION.md
       - chewe.example.yaml
       - deploy/*
 

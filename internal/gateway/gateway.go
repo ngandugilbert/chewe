@@ -86,6 +86,8 @@ type Gateway struct {
 	// Auth, when set, backs !auth (finishing sign-ins with a pasted link).
 	Auth Commander
 
+	health healthBook
+
 	sentMu sync.Mutex
 	sent   map[string]sentInfo // "channel:messageID" -> what we sent (for reactions)
 
@@ -153,6 +155,7 @@ func (g *Gateway) RemoveChannel(name string) {
 		delete(g.stopCh, name)
 	}
 	delete(g.channels, name)
+	g.health.remove(name)
 }
 
 func (g *Gateway) startLocked(c channel.Channel) {
@@ -212,11 +215,12 @@ func (g *Gateway) superviseChannel(ctx context.Context, c channel.Channel) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
-		err := c.Start(ctx, g)
+		err := g.startChannel(ctx, c)
 		if ctx.Err() != nil {
 			return
 		}
 		if errors.Is(err, channel.ErrClosed) {
+			g.health.set(c.Name(), StateClosed, nil)
 			g.log.Info("channel closed", "channel", c.Name())
 			if g.OnChannelClosed != nil {
 				g.OnChannelClosed(c.Name())
@@ -226,6 +230,7 @@ func (g *Gateway) superviseChannel(ctx context.Context, c channel.Channel) {
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
+		g.health.set(c.Name(), StateReconnecting, err)
 		g.log.Error("channel stopped; reconnecting", "channel", c.Name(), "err", err, "in", backoff)
 		select {
 		case <-ctx.Done():

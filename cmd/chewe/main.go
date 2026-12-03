@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -27,7 +28,18 @@ import (
 	"golang.org/x/term"
 )
 
+// version is set at release time with -ldflags "-X main.version=v1.2.3";
+// `go install` builds report their module version instead.
 var version = "0.1.0-dev"
+
+func init() {
+	if version != "0.1.0-dev" {
+		return
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		version = bi.Main.Version
+	}
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -97,12 +109,12 @@ func run(args []string) error {
 			}
 			defer f.Close()
 			// Channels enabled in the config (or with /connect) run here too.
-			return serve(cfg, app.Options{Terminal: true, TUI: true, Remote: true, Version: version}, newLogger(cfg.LogLevel, f))
+			return serve(cfg, app.Options{Terminal: true, TUI: true, Remote: true, Version: version}, newLogger(cfg.LogLevel, cfg.LogFormat, f))
 		}
 		// Piped input: plain line mode. Logs would interleave; keep only warnings.
-		return serve(cfg, app.Options{Terminal: true, Version: version}, newLogger("warn", os.Stderr))
+		return serve(cfg, app.Options{Terminal: true, Version: version}, newLogger("warn", "", os.Stderr))
 	case "serve":
-		return serve(cfg, app.Options{Terminal: *tty, Remote: true}, newLogger(cfg.LogLevel, os.Stderr))
+		return serve(cfg, app.Options{Terminal: *tty, Remote: true, Version: version}, newLogger(cfg.LogLevel, cfg.LogFormat, os.Stderr))
 	case "pair":
 		return pair(cfg, rest)
 	case "memories":
@@ -194,7 +206,7 @@ func memories(cfg *config.Config, query string) error {
 }
 
 func learnNow(cfg *config.Config) error {
-	a, err := app.New(cfg, app.Options{}, newLogger("info", os.Stderr))
+	a, err := app.New(cfg, app.Options{}, newLogger("info", cfg.LogFormat, os.Stderr))
 	if err != nil {
 		return err
 	}
@@ -239,10 +251,14 @@ func initConfig(path string) error {
 
 func dbPath(cfg *config.Config) string { return cfg.DataDir + string(os.PathSeparator) + "chewe.db" }
 
-func newLogger(level string, w io.Writer) *slog.Logger {
+func newLogger(level, format string, w io.Writer) *slog.Logger {
 	var l slog.Level
 	_ = l.UnmarshalText([]byte(level))
-	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: l}))
+	opts := &slog.HandlerOptions{Level: l}
+	if strings.EqualFold(format, "json") {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
 }
 
 func usage() {

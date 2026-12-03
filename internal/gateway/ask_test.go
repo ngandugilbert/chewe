@@ -20,10 +20,23 @@ import (
 	"github.com/chewe-ai/chewe/internal/tools"
 )
 
-// askingModel calls ask_user once, then repeats the tool's result.
+// askingModel calls ask_user once, then records the tool's result.
 type askingModel struct {
-	mu   sync.Mutex
-	last string
+	mu      sync.Mutex
+	last    string
+	results []string // every tool result, in order
+}
+
+// answered reports whether any tool result contains s.
+func (a *askingModel) answered(s string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range a.results {
+		if strings.Contains(r, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func (*askingModel) Name() string { return "m" }
@@ -33,6 +46,7 @@ func (a *askingModel) Stream(_ context.Context, req *llm.Request, on llm.EventFu
 		if p.Kind == llm.PartToolResult {
 			a.mu.Lock()
 			a.last = p.Text
+			a.results = append(a.results, p.Text)
 			a.mu.Unlock()
 			on(llm.Event{Type: llm.EventTextDelta, Text: "thanks"})
 			return &llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{llm.Text("thanks")}}, StopReason: llm.StopEnd}, nil
@@ -99,11 +113,12 @@ func TestAskUserInChat(t *testing.T) {
 	reply := owner
 	reply.Text = "2"
 	g.OnMessage(ctx, reply)
-	waitFor(t, func() bool { model.mu.Lock(); defer model.mu.Unlock(); return model.last != "" })
-	model.mu.Lock()
-	defer model.mu.Unlock()
-	if !strings.Contains(model.last, "Red") {
-		t.Fatalf("tool result %q", model.last)
+	// The owner's answer reaches their question. (The guest's "1" is a turn
+	// of its own, queued behind the owner's; it can't use ask_user, so its
+	// result may land after the owner's: look at every result.)
+	waitFor(t, func() bool { return model.answered("Red") })
+	if model.answered("Blue") {
+		t.Fatal("the guest's \"1\" was taken as an answer")
 	}
 }
 

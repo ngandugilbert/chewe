@@ -4,6 +4,8 @@
 data_dir: ~/.chewe            # database + workspace live here
 timezone: Africa/Lusaka       # your IANA timezone, used for schedules and the clock
 log_level: info
+# log_format: json             # text (default) or json, for log collectors
+# health_addr: 127.0.0.1:8080  # serve GET /healthz for monitoring (chewe serve)
 
 agent:
   name: Chewe

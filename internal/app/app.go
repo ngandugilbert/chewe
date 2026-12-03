@@ -63,6 +63,7 @@ type App struct {
 	// Auth runs browser sign-ins.
 	Auth *oauth.Broker
 	log  *slog.Logger
+	opts Options
 }
 
 // New builds the app.
@@ -213,7 +214,7 @@ func New(cfg *config.Config, opts Options, log *slog.Logger) (*App, error) {
 	reg.Register(gw.ScheduleTools(cfg.Location())...)
 	reg.Register(gw.FileTools()...)
 
-	a := &App{Config: cfg, Store: st, Router: router, Brain: br, Runner: runner, Gateway: gw, Processes: procs, Plugins: exts, Permissions: policy, Auth: broker, log: log}
+	a := &App{Config: cfg, Store: st, Router: router, Brain: br, Runner: runner, Gateway: gw, Processes: procs, Plugins: exts, Permissions: policy, Auth: broker, log: log, opts: opts}
 	if ui != nil {
 		ui.SetControl(newControl(a))
 	}
@@ -260,6 +261,11 @@ func policyOf(a config.AccessConfig) gateway.ChannelPolicy {
 
 // Run blocks until ctx ends.
 func (a *App) Run(ctx context.Context) error {
+	if a.Config.HealthAddr != "" && a.opts.Remote && !a.opts.TUI { // chewe serve, not chat
+		if err := serveHealth(ctx, a.Config.HealthAddr, HealthHandler(a.opts.Version, a.Gateway.Health), a.log); err != nil {
+			return fmt.Errorf("health_addr: %w", err)
+		}
+	}
 	var wg sync.WaitGroup
 	if a.Learner != nil {
 		wg.Go(func() { a.Learner.Run(ctx) })

@@ -25,6 +25,11 @@ type Config struct {
 	// Timezone of the owner (IANA name). Default: system local.
 	Timezone string `yaml:"timezone"`
 	LogLevel string `yaml:"log_level"`
+	// LogFormat is "text" (default) or "json" for log collectors.
+	LogFormat string `yaml:"log_format"`
+	// HealthAddr, when set (e.g. 127.0.0.1:8080), serves GET /healthz with
+	// the version and each channel's state for `chewe serve`.
+	HealthAddr string `yaml:"health_addr"`
 
 	// Path is the file this config was loaded from.
 	Path string `yaml:"-"`
@@ -280,6 +285,11 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) validate() error {
+	switch strings.ToLower(c.LogFormat) {
+	case "", "text", "json":
+	default:
+		return fmt.Errorf("config: log_format %q must be text or json", c.LogFormat)
+	}
 	for name, p := range c.Providers {
 		if strings.Contains(name, "/") {
 			return fmt.Errorf("config: provider name %q must not contain '/'", name)

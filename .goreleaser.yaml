@@ -33,3 +33,7 @@ changelog:
   sort: asc
   filters:
     exclude: ["^docs:", "^test:", "^chore:"]
+
+release:
+  # Tags like v0.1.0-rc.1 are published as pre-releases.
+  prerelease: auto

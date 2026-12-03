@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/chewe-ai/chewe/internal/channel"
+	"github.com/chewe-ai/chewe/internal/channel/cli"
 	"github.com/chewe-ai/chewe/internal/channel/discord"
 	"github.com/chewe-ai/chewe/internal/channel/slack"
 	"github.com/chewe-ai/chewe/internal/channel/tui"
 	"github.com/chewe-ai/chewe/internal/config"
+	"github.com/chewe-ai/chewe/internal/gateway"
 
 	"github.com/chewe-ai/chewe/internal/llm"
 )
@@ -41,6 +43,71 @@ func newControl(a *App) *control {
 }
 
 func (c *control) ConfigPath() string { return c.a.Config.Path }
+
+// ---- conversations (the terminal's chat) ----
+
+var terminal = gateway.Slot{Channel: "cli", ChatID: "terminal", UserID: cli.UserID}
+
+func (c *control) Conversations(ctx context.Context) ([]tui.ConversationInfo, error) {
+	list, err := c.a.Gateway.Conversations(ctx, terminal)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]tui.ConversationInfo, len(list))
+	for i, v := range list {
+		out[i] = tui.ConversationInfo{ID: v.ID, Short: v.Short, Title: v.Title, Preview: v.Preview,
+			Prompts: v.Prompts, Updated: v.Updated, Active: v.Active, Forked: v.ParentID != ""}
+	}
+	return out, nil
+}
+
+func (c *control) Conversation(ctx context.Context) (string, []tui.TranscriptMessage, error) {
+	sess, err := c.a.Gateway.ActiveConversation(ctx, terminal)
+	if err != nil {
+		return "", nil, err
+	}
+	msgs, err := c.a.Gateway.Transcript(ctx, terminal, "")
+	if err != nil {
+		return "", nil, err
+	}
+	out := make([]tui.TranscriptMessage, len(msgs))
+	for i, m := range msgs {
+		out[i] = tui.TranscriptMessage{ID: m.ID, Message: m.Message, At: m.At}
+	}
+	return sess.Title, out, nil
+}
+
+func (c *control) NewConversation(ctx context.Context) error {
+	_, err := c.a.Gateway.NewConversation(ctx, terminal)
+	return err
+}
+
+func (c *control) ResumeConversation(ctx context.Context, id string) error {
+	_, err := c.a.Gateway.ResumeConversation(ctx, terminal, id)
+	return err
+}
+
+func (c *control) ForkConversation(ctx context.Context, before int64) (string, error) {
+	_, resend, err := c.a.Gateway.ForkConversation(ctx, terminal, "", before)
+	return resend, err
+}
+
+func (c *control) RenameConversation(ctx context.Context, id, title string) error {
+	return c.a.Gateway.RenameConversation(ctx, terminal, id, title)
+}
+
+func (c *control) DeleteConversation(ctx context.Context, id string) error {
+	return c.a.Gateway.DeleteConversation(ctx, terminal, id)
+}
+
+// SetTheme saves the interface theme.
+func (c *control) SetTheme(id string) error {
+	if err := c.editor.Set("ui.theme", id); err != nil {
+		return err
+	}
+	c.a.Config.UI.Theme = id
+	return nil
+}
 
 // ---- providers ----
 

@@ -328,9 +328,8 @@ func (g *Gateway) handleTurn(ctx context.Context, key string, items []channel.In
 		}
 	}()
 
-	sess, err := g.store.EnsureSession(ctx, store.Session{
-		ID: key, Channel: last.Channel, ChatID: last.ChatID, ThreadID: last.ThreadID, UserID: last.UserID,
-	})
+	// The chat's active conversation (key is the chat; it may hold several).
+	sess, err := g.session(ctx, SlotOf(last))
 	if err != nil {
 		g.log.Error("ensure session", "err", err)
 		return
@@ -358,6 +357,9 @@ func (g *Gateway) handleTurn(ctx context.Context, key string, items []channel.In
 	}
 	target := channel.TargetOf(last)
 	g.runAndReply(ctx, sess, caller, input, target, false)
+	if !strings.HasPrefix(last.Text, "[Scheduled task") {
+		g.titleAfterTurn(ctx, sess, input)
+	}
 }
 
 // runAndReply executes a turn and delivers the reply. Returns the reply text.

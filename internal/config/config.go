@@ -33,6 +33,7 @@ type Config struct {
 	Tools     ToolsConfig               `yaml:"tools"`
 	Learning  LearningConfig            `yaml:"learning"`
 	Heartbeat HeartbeatConfig           `yaml:"heartbeat"`
+	UI        UIConfig                  `yaml:"ui"`
 }
 
 // AgentConfig tunes the agent.
@@ -112,6 +113,14 @@ type LearningConfig struct {
 }
 
 // HeartbeatConfig controls proactive check-ins.
+// UIConfig is the terminal interface's look.
+type UIConfig struct {
+	// Theme: "auto" (follow the terminal), or chewe, chewe-light, midnight,
+	// dracula, nord, gruvbox, tokyo-night, catppuccin, rose-pine,
+	// solarized-light, paper, mono. Change it live with /theme.
+	Theme string `yaml:"theme"`
+}
+
 type HeartbeatConfig struct {
 	Every     string `yaml:"every"` // e.g. 30m; empty disables
 	Channel   string `yaml:"channel"`

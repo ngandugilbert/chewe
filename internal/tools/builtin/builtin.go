@@ -169,12 +169,18 @@ func Files(root string) []tools.Tool {
 				}
 				return truncate(string(b), 50_000), nil
 			}),
-		tools.New("workspace_write", "Write (or append to) a text file in your workspace. Use it to keep notes, maintain checklists, or create a new skill at skills/<name>/SKILL.md.",
+		tools.New("workspace_write", "Write (or append to) a text file in your workspace: notes, drafts, checklists, or a new skill at skills/<name>/SKILL.md. USER.md, SOUL.md, AGENTS.md and HEARTBEAT.md are edited with profile_update instead.",
 			`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]}`, tools.RiskOwner,
 			func(_ context.Context, _ tools.Caller, a writeArgs) (string, error) {
 				rel, err := resolve(a.Path)
 				if err != nil {
 					return "", err
+				}
+				// Identity files are edited section by section (with backups
+				// and a size limit), never overwritten wholesale.
+				switch strings.ToUpper(filepath.ToSlash(rel)) {
+				case "USER.MD", "SOUL.MD", "AGENTS.MD", "HEARTBEAT.MD":
+					return "", fmt.Errorf("%s is an identity file: edit it with profile_update", rel)
 				}
 				if err := os.MkdirAll(root, 0o700); err != nil {
 					return "", err

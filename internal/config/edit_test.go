@@ -84,3 +84,23 @@ func TestEmptyConfigLoads(t *testing.T) {
 		t.Fatalf("%+v", c.Agent)
 	}
 }
+
+func TestThemeSettingIsSavedAndLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chewe.yaml")
+	if _, err := Bootstrap(path); err != nil {
+		t.Fatal(err)
+	}
+	e := &Editor{Path: path}
+	for _, id := range []string{"nord", "dracula"} { // create, then replace
+		if err := e.Set("ui.theme", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UI.Theme != "dracula" {
+		t.Fatalf("theme = %q", c.UI.Theme)
+	}
+}

@@ -94,3 +94,7 @@ heartbeat:
   chat_id: ""                 # DM channel id where check-ins are delivered
   start_hour: 8               # only between these local hours
   end_hour: 22
+
+ui:
+  theme: auto                 # or chewe, midnight, dracula, nord, gruvbox, tokyo-night, catppuccin,
+                              # rose-pine, solarized-light, paper, mono, chewe-light (try them with /theme)

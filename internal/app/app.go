@@ -7,9 +7,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -127,6 +129,7 @@ func New(cfg *config.Config, opts Options, log *slog.Logger) (*App, error) {
 		ui = tui.New(tui.Info{
 			Name: cfg.Agent.Name, Version: opts.Version,
 			Memory: fmt.Sprintf("%d memories", len(mems)), Workspace: cfg.Workspace,
+			Theme: cmp.Or(os.Getenv("CHEWE_THEME"), cfg.UI.Theme),
 		})
 		chans = append(chans, ui)
 	case opts.Terminal:

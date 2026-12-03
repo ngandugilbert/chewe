@@ -209,7 +209,7 @@ func (g *Gateway) heartbeat(ctx context.Context) {
 	}
 	checklist := g.brain.Workspace().Read("HEARTBEAT.md")
 	in := channel.Inbound{Channel: hb.Channel, ChatID: hb.ChatID, ThreadID: hb.ThreadID, UserID: g.ownerFor(hb.Channel), IsDM: true}
-	sess, err := g.store.EnsureSession(ctx, store.Session{ID: sessionKey(in), Channel: in.Channel, ChatID: in.ChatID, ThreadID: in.ThreadID, UserID: in.UserID})
+	sess, err := g.session(ctx, SlotOf(in))
 	if err != nil {
 		return
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,9 @@ import (
 // Session is one conversation thread on one channel.
 type Session struct {
 	ID           string
+	Slot         string // the chat it belongs to (channel:chat[:thread]); one is active at a time
+	Title        string
+	ParentID     string // the conversation this was forked from
 	Channel      string
 	ChatID       string
 	ThreadID     string
@@ -36,9 +40,9 @@ type StoredMessage struct {
 func (s *Store) EnsureSession(ctx context.Context, sess Session) (*Session, error) {
 	t := now()
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO sessions(id, channel, chat_id, thread_id, user_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-		sess.ID, sess.Channel, sess.ChatID, sess.ThreadID, sess.UserID, t, t)
+INSERT INTO sessions(id, slot, title, parent_id, channel, chat_id, thread_id, user_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		sess.ID, cmp.Or(sess.Slot, sess.ID), sess.Title, sess.ParentID, sess.Channel, sess.ChatID, sess.ThreadID, sess.UserID, t, t)
 	if err != nil {
 		return nil, err
 	}
@@ -50,8 +54,8 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	var out Session
 	var c, u int64
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, channel, chat_id, thread_id, user_id, model, summary, epoch, reflected_seq, created_at, updated_at
-FROM sessions WHERE id = ?`, id).Scan(&out.ID, &out.Channel, &out.ChatID, &out.ThreadID, &out.UserID,
+SELECT id, slot, title, parent_id, channel, chat_id, thread_id, user_id, model, summary, epoch, reflected_seq, created_at, updated_at
+FROM sessions WHERE id = ?`, id).Scan(&out.ID, &out.Slot, &out.Title, &out.ParentID, &out.Channel, &out.ChatID, &out.ThreadID, &out.UserID,
 		&out.Model, &out.Summary, &out.Epoch, &out.ReflectedSeq, &c, &u)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -57,6 +57,7 @@ type pickItem struct {
 	title  string
 	detail string
 	badge  string // short status, e.g. "connected"
+	swatch string // pre-rendered colour sample shown before the title
 	value  string
 	search string // lower-cased text matched by the filter
 }
@@ -75,6 +76,18 @@ type picker struct {
 	onPick      func(m *model, it pickItem) tea.Cmd
 	emptyText   string
 	initialPick string // value to preselect once loaded
+	// onMove runs when the highlighted item changes (live previews);
+	// onCancel when the picker is dismissed with esc.
+	onMove   func(m *model, it pickItem)
+	onCancel func(m *model)
+}
+
+// current is the highlighted item, if any.
+func (p *picker) current() (pickItem, bool) {
+	if p.sel < 0 || p.sel >= len(p.shown) {
+		return pickItem{}, false
+	}
+	return p.items[p.shown[p.sel]], true
 }
 
 func newPicker(title, hint string, items []pickItem, onPick func(*model, pickItem) tea.Cmd) *picker {
@@ -135,6 +148,17 @@ func (p *picker) refilter() {
 }
 
 func (p *picker) update(m *model, msg tea.Msg) (tea.Cmd, bool) {
+	before, _ := p.current()
+	cmd, closed := p.handle(m, msg)
+	if !closed && p.onMove != nil && m.dlg == p {
+		if now, ok := p.current(); ok && now.value != before.value {
+			p.onMove(m, now)
+		}
+	}
+	return cmd, closed
+}
+
+func (p *picker) handle(m *model, msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case itemsMsg:
 		p.loading = ""
@@ -160,6 +184,9 @@ func (p *picker) update(m *model, msg tea.Msg) (tea.Cmd, bool) {
 		}
 		switch msg.String() {
 		case "esc":
+			if p.onCancel != nil {
+				p.onCancel(m)
+			}
 			return nil, true
 		case "up", "ctrl+p":
 			p.sel = max(0, p.sel-1)
@@ -266,6 +293,9 @@ func (p *picker) row(it pickItem, selected bool, w int) string {
 	badge := ""
 	if it.badge != "" {
 		badge = " " + styleToolOK.Render("● "+it.badge)
+	}
+	if it.swatch != "" {
+		title = it.swatch + " " + title
 	}
 	line := marker + title + badge
 	if it.detail != "" {
@@ -387,7 +417,7 @@ func (f *form) view(m *model, w, h int) string {
 		in.SetWidth(max(10, w-6))
 		box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colBorder).Padding(0, 1).Width(w)
 		if i == f.focus {
-			box = box.BorderForeground(colViolet)
+			box = box.BorderForeground(colAccent)
 			label = styleKey.Render(fd.Label) + strings.TrimPrefix(label, fd.Label)
 		} else {
 			label = styleMuted.Render(fd.Label) + strings.TrimPrefix(label, fd.Label)

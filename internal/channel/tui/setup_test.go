@@ -16,6 +16,80 @@ type fakeControl struct {
 	model     string
 	logins    []LoginRequest
 	channels  map[string]map[string]string
+	theme     string
+	convs     []*fakeConv // most recent first
+	active    *fakeConv
+}
+
+type fakeConv struct {
+	id, title string
+	msgs      []TranscriptMessage
+}
+
+func (f *fakeControl) Conversations(context.Context) ([]ConversationInfo, error) {
+	var out []ConversationInfo
+	for _, c := range f.convs {
+		out = append(out, ConversationInfo{ID: c.id, Title: c.title, Prompts: len(c.msgs), Active: c == f.active, Updated: time.Now()})
+	}
+	return out, nil
+}
+
+func (f *fakeControl) Conversation(context.Context) (string, []TranscriptMessage, error) {
+	if f.active == nil {
+		return "", nil, nil
+	}
+	return f.active.title, f.active.msgs, nil
+}
+
+func (f *fakeControl) NewConversation(context.Context) error {
+	f.active = &fakeConv{id: "new"}
+	f.convs = append([]*fakeConv{f.active}, f.convs...)
+	return nil
+}
+
+func (f *fakeControl) ResumeConversation(_ context.Context, id string) error {
+	for _, c := range f.convs {
+		if c.id == id {
+			f.active = c
+			return nil
+		}
+	}
+	return errors.New("no such conversation")
+}
+
+func (f *fakeControl) ForkConversation(_ context.Context, before int64) (string, error) {
+	fork := &fakeConv{id: f.active.id + "-fork", title: f.active.title + " (fork)"}
+	resend := ""
+	for _, m := range f.active.msgs {
+		if before > 0 && m.ID >= before {
+			if m.ID == before {
+				resend, _ = userContent(m.Message)
+			}
+			continue
+		}
+		fork.msgs = append(fork.msgs, m)
+	}
+	f.convs = append([]*fakeConv{fork}, f.convs...)
+	f.active = fork
+	return resend, nil
+}
+
+func (f *fakeControl) RenameConversation(_ context.Context, _, title string) error {
+	f.active.title = title
+	return nil
+}
+
+func (f *fakeControl) DeleteConversation(_ context.Context, id string) error {
+	for i, c := range f.convs {
+		if c.id == id {
+			f.convs = append(f.convs[:i], f.convs[i+1:]...)
+			if c == f.active {
+				f.active = &fakeConv{id: "fresh"}
+			}
+			return nil
+		}
+	}
+	return errors.New("no such conversation")
 }
 
 func (f *fakeControl) Providers() []ProviderInfo {
@@ -56,6 +130,7 @@ func (f *fakeControl) ConnectChannel(_ context.Context, id string, v map[string]
 }
 func (f *fakeControl) DisconnectChannel(string) error { return nil }
 func (f *fakeControl) ConfigPath() string             { return "chewe.yaml" }
+func (f *fakeControl) SetTheme(id string) error       { f.theme = id; return nil }
 
 // run executes a command and feeds its message (and follow-ups) back in.
 func run(m *model, cmd tea.Cmd) {

@@ -20,14 +20,24 @@ import (
 	"github.com/chewe-ai/chewe/internal/tools"
 )
 
-// echoModel records requests and answers "ok".
+// echoModel records requests and answers "ok". Title requests are answered
+// with "Title: " and the first words of the message, and kept apart.
 type echoModel struct {
-	mu   sync.Mutex
-	reqs [][]llm.Message
+	mu     sync.Mutex
+	reqs   [][]llm.Message
+	titles int
 }
 
 func (*echoModel) Name() string { return "m" }
 func (e *echoModel) Stream(_ context.Context, req *llm.Request, on llm.EventFunc) (*llm.Response, error) {
+	if len(req.System) > 0 && strings.Contains(req.System[0].Text, "You name conversations") {
+		e.mu.Lock()
+		e.titles++
+		e.mu.Unlock()
+		words := strings.Fields(req.Messages[0].TextContent())
+		title := "Title: " + strings.Join(words[:min(3, len(words))], " ")
+		return &llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{llm.Text(title)}}, StopReason: llm.StopEnd}, nil
+	}
 	e.mu.Lock()
 	e.reqs = append(e.reqs, append([]llm.Message(nil), req.Messages...))
 	e.mu.Unlock()

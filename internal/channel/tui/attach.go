@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/chewe-ai/chewe/internal/channel"
@@ -75,7 +74,7 @@ func chip(path string) string {
 	if st, err := os.Stat(path); err == nil {
 		label += " " + sizeLabel(st.Size())
 	}
-	return lipgloss.NewStyle().Foreground(colText).Background(lipgloss.Color("#374151")).Padding(0, 1).Render(label)
+	return styleChip.Render(label)
 }
 
 func sizeLabel(n int64) string {

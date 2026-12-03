@@ -74,7 +74,6 @@ type entry struct {
 }
 
 const (
-	inputLines  = 3
 	paletteRows = 8
 )
 
@@ -108,36 +107,64 @@ type model struct {
 	queue        []outgoing
 	interrupting bool // a "send now" is cutting the current reply short
 
+	pastes map[int]string // large pastes folded into placeholders, by number
+	pasteN int            // last paste number handed out
+
 	files   []string // attachments for the next message
 	lastDir string   // where the file browser opens
+
+	convTitle   string // the active conversation's title
+	dropStopped bool   // a conversation switch stopped the reply: don't show it
+
+	themeSetting string // saved setting: a theme id or "auto"
+	darkTerm     bool   // the terminal's own background is dark
 }
 
 func newModel(ctx context.Context, info Info, ctl Control, submit func(text string, files []string, interrupt bool)) *model {
 	ta := textarea.New()
-	ta.Placeholder = "Message " + info.Name + "…  (type / for commands)"
+	ta.Placeholder = "Message " + info.Name + "…"
 	ta.ShowLineNumbers = false
-	ta.Prompt = ""
+	ta.Prompt = "› "
 	ta.CharLimit = 0
-	ta.SetHeight(inputLines)
+	ta.DynamicHeight = true
+	ta.MinHeight = 1
+	ta.MaxHeight = maxInputLines
+	ta.MaxContentHeight = 1 << 20 // don't cap typing at the visible height
+	ta.SetHeight(1)
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
-	st := textarea.DefaultStyles(true)
+	ta.Focus()
+
+	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m := &model{ctx: ctx, info: info, ctl: ctl, submit: submit, ta: ta, sp: sp, vp: viewport.New(),
+		themeSetting: info.Theme, darkTerm: true}
+	m.useTheme(resolveTheme(m.themeSetting, m.darkTerm))
+	return m
+}
+
+// useTheme switches the whole interface to t: palette, widgets, markdown
+// and every rendered message.
+func (m *model) useTheme(t Theme) {
+	applyTheme(t)
+	st := textarea.DefaultStyles(t.Dark)
 	st.Focused.CursorLine = lipgloss.NewStyle()
 	st.Focused.Base = lipgloss.NewStyle()
 	st.Focused.Text = lipgloss.NewStyle().Foreground(colText)
 	st.Focused.Placeholder = styleFaint
+	st.Focused.Prompt = lipgloss.NewStyle().Foreground(colAccent).Bold(true)
 	st.Blurred = st.Focused
-	ta.SetStyles(st)
-	ta.Focus()
-
-	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(lipgloss.NewStyle().Foreground(colViolet)))
-	if ctx == nil {
-		ctx = context.Background()
+	m.ta.SetStyles(st)
+	m.sp.Style = lipgloss.NewStyle().Foreground(colAccent)
+	m.md = nil
+	if m.width > 0 {
+		m.resize(m.width, m.height)
 	}
-	return &model{ctx: ctx, info: info, ctl: ctl, submit: submit, ta: ta, sp: sp, vp: viewport.New()}
 }
 
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, m.sp.Tick, m.onboard())
+	return tea.Batch(textarea.Blink, m.sp.Tick, m.onboard(), tea.RequestBackgroundColor, m.loadConversation())
 }
 
 // onboard guides a first run: connect a provider, then pick a model.
@@ -187,10 +214,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.attachPaths(paths)
 			return m, nil
 		}
-		var cmd tea.Cmd
-		m.ta, cmd = m.ta.Update(msg)
-		m.layout()
-		return m, cmd
+		return m, m.pasteText(msg.Content)
 
 	case itemsMsg, opDoneMsg:
 		if m.dlg != nil {
@@ -264,6 +288,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refresh()
 
+	case tea.BackgroundColorMsg:
+		// "auto" follows the terminal's light or dark background.
+		m.darkTerm = msg.IsDark()
+		if _, fixed := findTheme(m.themeSetting); !fixed {
+			m.useTheme(resolveTheme(m.themeSetting, m.darkTerm))
+		}
+
 	case attachedMsg:
 		if msg.err != nil {
 			m.note(toneErr, "Nothing to paste: "+msg.err.Error()+". Copy a screenshot or files first, or use /attach.")
@@ -280,7 +311,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.entries = append(m.entries, entry{kind: kindFile, text: text, files: []string{msg.file.Path}})
 		m.refresh()
 
+	case convLoadedMsg:
+		return m, m.onConvLoaded(msg)
+
+	case convTitleMsg:
+		m.convTitle = string(msg)
+
 	case stoppedMsg:
+		if m.dropStopped {
+			// The reply belonged to the conversation we just left.
+			m.dropStopped, m.interrupting = false, false
+			m.live.Reset()
+			m.thinking = ""
+			m.refresh()
+			break
+		}
 		m.flushLive()
 		m.thinking = ""
 		text := "stopped"
@@ -305,6 +350,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.layout()
 				return m, m.sendUser(out, false)
 			}
+			m.dropStopped = false
+			m.refresh()
+			// A new conversation gets its title from the first exchange.
+			return m, tea.Batch(m.refreshTitle(0), m.refreshTitle(15*time.Second))
 		}
 		m.refresh()
 	}
@@ -439,6 +488,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.layout()
 			return nil
 		}
+		if m.deletePasteRef() {
+			return nil
+		}
 	case "enter":
 		text := strings.TrimSpace(m.ta.Value())
 		if text == "" && len(m.files) == 0 {
@@ -495,8 +547,10 @@ func (m *model) sendUser(out outgoing, interrupt bool) tea.Cmd {
 		m.interrupting = true
 		m.flushLive() // what was written so far stays above the new message
 	}
+	// The transcript keeps paste placeholders short; the assistant gets the full text.
 	m.entries = append(m.entries, entry{kind: kindUser, text: text, files: out.files})
 	m.lastCmd = strings.HasPrefix(text, "!") || strings.HasPrefix(text, "/")
+	text = m.expandPastes(text)
 	if m.pending == 0 || interrupt {
 		m.since = time.Now()
 		m.activity = "thinking"
@@ -540,9 +594,10 @@ func (m *model) flushLive() {
 
 func (m *model) resize(w, h int) {
 	m.width, m.height = w, h
-	m.ta.SetWidth(max(10, w-4))
+	m.ta.MaxHeight = inputHeight(h)
+	m.ta.SetWidth(max(10, w-2))
 	m.vp.SetWidth(w)
-	if r, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(max(20, w-6))); err == nil {
+	if r, err := glamour.NewTermRenderer(glamour.WithStyles(markdownStyle(theme)), glamour.WithWordWrap(max(20, w-6))); err == nil {
 		m.md = r
 	}
 	for i := range m.entries {
@@ -556,9 +611,9 @@ func (m *model) resize(w, h int) {
 
 // layout sizes the transcript around the input box and command palette.
 func (m *model) layout() {
-	used := inputLines + 4 // input box (lines + border) + status + footer
+	used := m.ta.Height() + 4 // input box (lines + border) + status + footer
 	if n := len(paletteMatches(m.ta.Value())); n > 0 {
-		used += min(n, paletteRows) + 1
+		used += min(n, paletteRows)
 	}
 	if tray := m.queueTray(); tray != "" {
 		used += strings.Count(tray, "\n") + 1
@@ -649,9 +704,9 @@ func (m *model) render(e *entry, label bool) string {
 		st := styleSys
 		switch e.tone {
 		case toneOK:
-			st = st.BorderForeground(colGreen).Foreground(colText)
+			st = st.BorderForeground(colOK).Foreground(colText)
 		case toneErr:
-			st = st.BorderForeground(colRed).Foreground(colRed)
+			st = st.BorderForeground(colErr).Foreground(colErr)
 		}
 		out = st.Width(w).Render(e.text) + "\n"
 	case kindTool:
@@ -681,6 +736,8 @@ func (m *model) View() tea.View {
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = m.info.Name
+	// Themes with their own background repaint the terminal (restored on exit).
+	v.BackgroundColor, v.ForegroundColor = theme.Bg, theme.Fg
 	if !m.ready {
 		v.SetContent("\n  starting…")
 		return v
@@ -688,7 +745,7 @@ func (m *model) View() tea.View {
 
 	if m.dlg != nil {
 		h := m.height - 2 // status + footer
-		frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colViolet).Padding(0, 1)
+		frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colAccent).Padding(0, 1)
 		body := m.dlg.view(m, max(10, m.width-4), max(3, h-2))
 		v.SetContent(lipgloss.JoinVertical(lipgloss.Left,
 			frame.Width(m.width).Render(body), m.statusLine(), m.footerWith(m.dlg.hints())))
@@ -696,9 +753,9 @@ func (m *model) View() tea.View {
 	}
 
 	box := styleInputBox
-	m.ta.Placeholder = "Message " + m.info.Name + "…  (type / for commands)"
+	m.ta.Placeholder = "Message " + m.info.Name + "…"
 	if m.busy() {
-		m.ta.Placeholder = "Type a follow-up: enter queues it for after this reply, ctrl+s sends it now"
+		m.ta.Placeholder = "Type a follow-up…"
 	}
 	parts := []string{m.vp.View()}
 	if pal := m.palette(); pal != "" {
@@ -726,18 +783,20 @@ func (m *model) palette() string {
 	if m.palSel >= paletteRows {
 		start = m.palSel - paletteRows + 1
 	}
-	lines := []string{styleFaint.Render(" commands · ↑/↓ choose · tab complete · enter run")}
+	// Names only: what a command needs is explained by /help <command>.
+	col := 0
+	for _, c := range matches {
+		col = max(col, len(c.name)+3)
+	}
+	var lines []string
 	for i := start; i < len(matches) && i < start+paletteRows; i++ {
 		c := matches[i]
 		name := "/" + c.name
-		if c.args != "" {
-			name += " " + c.args
-		}
 		var line string
 		if i == m.palSel {
-			line = styleStatus.Render(" ▸ "+padRight(name, 26)) + lipgloss.NewStyle().Foreground(colText).Render(c.desc)
+			line = styleStatus.Render(" ▸ "+padRight(name, col)) + lipgloss.NewStyle().Foreground(colText).Render(c.desc)
 		} else {
-			line = "   " + styleKey.Render(padRight(name, 26)) + styleFaint.Render(c.desc)
+			line = "   " + styleKey.Render(padRight(name, col)) + styleFaint.Render(c.desc)
 		}
 		lines = append(lines, ansi.Truncate(line, m.width, "…"))
 	}
@@ -766,17 +825,15 @@ func (m *model) statusLine() string {
 	return ansi.Truncate(line, m.width, "…")
 }
 
+// footer shows only the keys that matter right now; the full list is in /help.
 func (m *model) footer() string {
-	if m.busy() {
-		return m.footerWith([][2]string{
-			{"enter", "queue"}, {"ctrl+s", "send now"}, {"esc", "stop"}, {"↑", "edit queued"},
-			{"shift+enter", "newline"}, {"ctrl+c", "quit"},
-		})
+	switch {
+	case len(paletteMatches(m.ta.Value())) > 0:
+		return m.footerWith([][2]string{{"↑↓", "choose"}, {"tab", "complete"}, {"enter", "run"}, {"esc", "close"}})
+	case m.busy():
+		return m.footerWith([][2]string{{"enter", "queue"}, {"ctrl+s", "send now"}, {"esc", "stop"}})
 	}
-	return m.footerWith([][2]string{
-		{"enter", "send"}, {"/", "commands"}, {"shift+enter", "newline"}, {"esc", "stop"},
-		{"pgup/pgdn", "scroll"}, {"ctrl+c", "quit"},
-	})
+	return m.footerWith([][2]string{{"/", "commands"}, {"/help", "for keys"}})
 }
 
 func (m *model) footerWith(hints [][2]string) string {
@@ -786,6 +843,9 @@ func (m *model) footerWith(hints [][2]string) string {
 	}
 	sep := styleFaint.Render(" · ")
 	right := styleFaint.Render(m.modelLabel() + " ")
+	if m.convTitle != "" {
+		right = styleMuted.Render(oneLine(m.convTitle, 32)) + styleFaint.Render(" · ") + right
+	}
 	for len(parts) > 1 && lipgloss.Width(" "+strings.Join(parts, sep))+lipgloss.Width(right)+1 > m.width {
 		if lipgloss.Width(right) > 0 && lipgloss.Width(" "+strings.Join(parts, sep))+1 <= m.width {
 			right = "" // drop the model name before dropping hints

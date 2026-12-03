@@ -15,6 +15,8 @@ import (
 type command struct {
 	name, args, desc string
 	group            string
+	usage            string                              // details for /help <command>
+	examples         []string                            // shown by /help <command>
 	run              func(m *model, args string) tea.Cmd // nil = forward to the gateway
 }
 
@@ -27,32 +29,71 @@ const (
 
 func commands() []command {
 	return []command{
-		{name: "login", args: "[provider]", desc: "connect an AI provider (NVIDIA, Anthropic, OpenAI, local…)", group: groupSetup, run: cmdLogin},
-		{name: "model", args: "[provider/model]", desc: "choose the model, from the providers' own lists", group: groupSetup, run: cmdModel},
-		{name: "providers", desc: "show providers and which are connected", group: groupSetup, run: cmdProviders},
-		{name: "logout", args: "[provider]", desc: "disconnect a provider and forget its key", group: groupSetup, run: cmdLogout},
-		{name: "connect", args: "[slack|discord]", desc: "connect a messaging channel", group: groupSetup, run: cmdConnect},
-		{name: "channels", desc: "show messaging channels and their status", group: groupSetup, run: cmdChannels},
-		{name: "disconnect", args: "[slack|discord]", desc: "stop a messaging channel", group: groupSetup, run: cmdDisconnect},
+		{name: "login", args: "[provider]", desc: "connect an AI provider", group: groupSetup, run: cmdLogin,
+			usage:    "Without a provider, a list opens. With one (nvidia, anthropic, openai, openrouter, ollama…) its key form opens directly. The key is checked before it is saved; it goes in .env, never in the config.",
+			examples: []string{"/login", "/login nvidia"}},
+		{name: "model", args: "[provider/model]", desc: "choose the model", group: groupSetup, run: cmdModel,
+			usage:    "Without a model, the providers' live model lists open to search. With one, it becomes the default right away.",
+			examples: []string{"/model", "/model nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"}},
+		{name: "providers", desc: "connected providers", group: groupSetup, run: cmdProviders},
+		{name: "logout", args: "[provider]", desc: "disconnect a provider", group: groupSetup, run: cmdLogout,
+			usage:    "Disconnects a provider and deletes its key. Without a provider, pick one from a list.",
+			examples: []string{"/logout openai"}},
+		{name: "connect", args: "[slack|discord]", desc: "connect a messaging channel", group: groupSetup, run: cmdConnect,
+			usage:    "Opens a guided form with setup steps; the channel starts as soon as the tokens check out.",
+			examples: []string{"/connect", "/connect discord"}},
+		{name: "channels", desc: "messaging channels", group: groupSetup, run: cmdChannels},
+		{name: "disconnect", args: "[slack|discord]", desc: "stop a messaging channel", group: groupSetup, run: cmdDisconnect,
+			usage:    "Stops the channel and turns it off in the config. Its tokens stay in .env.",
+			examples: []string{"/disconnect slack"}},
 		{name: "pending", desc: "people waiting for access", group: groupSetup},
-		{name: "approve", args: "<code>", desc: "let someone who asked talk to your assistant", group: groupSetup},
+		{name: "approve", args: "<code>", desc: "approve someone's access", group: groupSetup,
+			usage:    "People who message your assistant get a pairing code. Approve it to let them talk to it (see /pending).",
+			examples: []string{"/approve 4F7KQ2"}},
 
-		{name: "new", desc: "start a fresh conversation", group: groupChat},
-		{name: "stop", desc: "stop the reply in progress (or press esc)", group: groupChat},
+		{name: "new", desc: "start a fresh conversation", group: groupChat, run: cmdNew,
+			usage: "The current conversation is kept: /resume goes back to it. What the assistant has learned about you is shared by all conversations."},
+		{name: "resume", args: "[search]", desc: "go back to an earlier conversation", group: groupChat, run: cmdResume,
+			usage:    "Opens your conversations, most recent first, with what you last said in each. Type to search.",
+			examples: []string{"/resume", "/resume lisbon"}},
+		{name: "fork", desc: "branch off a copy of this conversation", group: groupChat, run: cmdFork,
+			usage: "Copies the conversation into a new one so you can explore another direction; the original stays as it is. Pick one of your messages to start again from just before it, with that message back in the input to edit."},
+		{name: "rename", args: "[title]", desc: "rename this conversation", group: groupChat, run: cmdRename,
+			usage:    "Conversations are named automatically from their first message; this changes the name.",
+			examples: []string{"/rename", "/rename Trip to Lisbon"}},
+		{name: "delete", args: "[search]", desc: "delete a conversation", group: groupChat, run: cmdDelete,
+			usage: "Pick a conversation and confirm. Deleting the current one starts a fresh conversation."},
+		{name: "stop", desc: "stop the reply", group: groupChat},
 		{name: "status", desc: "model, usage and uptime", group: groupChat},
+		{name: "attach", args: "[path]", desc: "attach files", group: groupChat, run: cmdAttach,
+			usage:    "Without a path, a file browser opens. Files go with your next message; you can also drag them onto the window. Quote paths with spaces.",
+			examples: []string{"/attach", "/attach ~/Downloads/report.pdf"}},
+		{name: "paste", desc: "attach from the clipboard", group: groupChat, run: cmdPaste,
+			usage: "Attaches a copied screenshot, or files copied in your file manager. Same as alt+v."},
 
-		{name: "memories", desc: "what your assistant has learned about you", group: groupMem},
-		{name: "remember", args: "<fact>", desc: "save something to memory", group: groupMem},
-		{name: "forget", args: "<id>", desc: "delete a memory", group: groupMem},
-		{name: "jobs", desc: "scheduled tasks and reminders", group: groupMem},
-		{name: "cancel", args: "<id>", desc: "cancel a scheduled task", group: groupMem},
+		{name: "profile", args: "[user|soul|agents|heartbeat]", desc: "what your assistant knows about you", group: groupMem, run: cmdProfile,
+			usage:    "Shows USER.md, the profile your assistant keeps about you and reads with every message. soul is its persona, agents your standing instructions, heartbeat what it checks on each heartbeat. Details live in memory: see /memories.",
+			examples: []string{"/profile", "/profile soul"}},
+		{name: "memories", args: "[query]", desc: "what it has learned about you", group: groupMem,
+			usage:    "Lists memories with their ids; add words to search them.",
+			examples: []string{"/memories", "/memories coffee"}},
+		{name: "remember", args: "<fact>", desc: "save a memory", group: groupMem,
+			examples: []string{"/remember I prefer meetings after 10am"}},
+		{name: "forget", args: "<id>", desc: "delete a memory", group: groupMem,
+			usage:    "The id is shown by /memories.",
+			examples: []string{"/forget 12"}},
+		{name: "jobs", desc: "scheduled tasks", group: groupMem},
+		{name: "cancel", args: "<id>", desc: "cancel a scheduled task", group: groupMem,
+			usage:    "The id is shown by /jobs.",
+			examples: []string{"/cancel 3"}},
 
-		{name: "attach", args: "[path]", desc: "attach files (or drag them onto the window)", group: groupChat, run: cmdAttach},
-		{name: "paste", desc: "attach a screenshot or copied files from the clipboard (alt+v)", group: groupChat, run: cmdPaste},
-
-		{name: "help", desc: "list commands", group: groupApp, run: cmdHelp},
-		{name: "clear", desc: "clear the screen (ctrl+l)", group: groupApp, run: func(m *model, _ string) tea.Cmd { m.entries = nil; return nil }},
-		{name: "quit", desc: "exit (ctrl+c)", group: groupApp, run: func(*model, string) tea.Cmd { return tea.Quit }},
+		{name: "theme", args: "[name]", desc: "colour theme", group: groupApp, run: cmdTheme,
+			usage:    "Without a name, a list opens with a live preview. Names: auto, chewe, chewe-light, midnight, dracula, nord, gruvbox, tokyo-night, catppuccin, rose-pine, solarized-light, paper, mono.",
+			examples: []string{"/theme", "/theme nord"}},
+		{name: "help", args: "[command]", desc: "commands and keys", group: groupApp, run: cmdHelp,
+			examples: []string{"/help", "/help attach"}},
+		{name: "clear", desc: "clear the screen", group: groupApp, usage: "Only the screen is cleared: the conversation continues. Use /new for a fresh one.", run: func(m *model, _ string) tea.Cmd { m.entries = nil; return nil }},
+		{name: "quit", desc: "exit", group: groupApp, run: func(*model, string) tea.Cmd { return tea.Quit }},
 	}
 }
 
@@ -430,7 +471,31 @@ func cmdDisconnect(m *model, args string) tea.Cmd {
 
 // ---- help ----
 
-func cmdHelp(m *model, _ string) tea.Cmd {
+// keyHelp is every key the interface understands; /help is where they live.
+var keyHelp = [][2]string{
+	{"enter", "send (queues it while a reply is being written)"},
+	{"shift+enter", "new line (also alt+enter, ctrl+j)"},
+	{"ctrl+s", "send now, cutting the current reply short"},
+	{"esc", "stop the reply"},
+	{"↑", "edit the last queued message (empty input)"},
+	{"alt+v", "attach a screenshot or copied files"},
+	{"backspace", "remove the last attachment (empty input)"},
+	{"pgup/pgdn", "scroll (also the mouse wheel)"},
+	{"ctrl+l", "clear the screen"},
+	{"ctrl+c", "quit"},
+}
+
+func cmdHelp(m *model, args string) tea.Cmd {
+	if args = strings.TrimPrefix(strings.TrimSpace(args), "/"); args != "" {
+		c, ok := findCommand(args)
+		if !ok {
+			m.note(toneErr, "No command /"+args+". Type /help to see them all.")
+			return nil
+		}
+		m.note(toneInfo, commandHelp(c))
+		return nil
+	}
+
 	var b strings.Builder
 	group := ""
 	for _, c := range commands() {
@@ -441,13 +506,35 @@ func cmdHelp(m *model, _ string) tea.Cmd {
 			group = c.group
 			fmt.Fprintln(&b, group)
 		}
-		name := "/" + c.name
-		if c.args != "" {
-			name += " " + c.args
-		}
-		fmt.Fprintf(&b, "  %-26s %s\n", name, c.desc)
+		fmt.Fprintf(&b, "  %-26s %s\n", usageLine(c), c.desc)
 	}
-	b.WriteString("\nKeys: enter send · shift+enter newline · esc stop · pgup/pgdn scroll · ctrl+c quit")
-	m.note(toneInfo, b.String())
+	b.WriteString("\n<…> is required, […] is optional. /help <command> explains one, with examples.\n\nKeys\n")
+	for _, k := range keyHelp {
+		fmt.Fprintf(&b, "  %-26s %s\n", k[0], k[1])
+	}
+	m.note(toneInfo, strings.TrimRight(b.String(), "\n"))
 	return nil
+}
+
+func usageLine(c command) string {
+	return strings.TrimSpace("/" + c.name + " " + c.args)
+}
+
+// commandHelp explains one command: its usage, what it does and examples.
+func commandHelp(c command) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s — %s\n", usageLine(c), c.desc)
+	if c.usage != "" {
+		fmt.Fprintf(&b, "\n%s\n", c.usage)
+	}
+	if len(c.examples) > 0 {
+		b.WriteString("\nExamples\n")
+		for _, e := range c.examples {
+			fmt.Fprintf(&b, "  %s\n", e)
+		}
+	}
+	if c.run == nil {
+		fmt.Fprintf(&b, "\nAlso works in Slack (as !%s) and Discord.\n", c.name)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }

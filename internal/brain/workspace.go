@@ -10,13 +10,17 @@ import (
 )
 
 // Workspace is the agent's own directory of plain-text files. The owner can
-// edit them by hand, and the agent can edit them with its workspace tools:
+// edit them by hand; the agent keeps them up to date with profile_update:
 //
-//	SOUL.md       personality and voice
-//	AGENTS.md     operating instructions
-//	USER.md       what the owner wants the agent to know about them
+//	USER.md       who the owner is (always in context; kept short)
+//	SOUL.md       the assistant's persona and voice
+//	AGENTS.md     the owner's standing instructions
 //	HEARTBEAT.md  checklist the agent reviews on each proactive heartbeat
 //	skills/<name>/SKILL.md  reusable procedures (front matter: name, description)
+//	.history/     previous versions of the files above
+//
+// Details (specific facts, events, decisions, lessons) live in long-term
+// memory instead, recalled when relevant.
 type Workspace struct {
 	Root string
 }
@@ -50,6 +54,18 @@ func (w *Workspace) Ensure(agentName string) error {
 		}
 		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 			return err
+		}
+	}
+	// Files still exactly as an older version wrote them get the current
+	// default; anything the owner (or the agent) changed is left alone.
+	for name, upgrade := range map[string]struct{ old, cur string }{
+		AgentsFile: {legacyAgentsV1, defaultAgents},
+		UserFile:   {legacyUserV1, defaultUser},
+	} {
+		if w.Read(name) == strings.TrimSpace(upgrade.old) {
+			if err := w.writeWithBackup(name, upgrade.cur); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -151,7 +167,7 @@ You are {{name}}, a personal AI assistant who works for one person: your owner.
 - You are trusted with someone's life and data. Act like it: be discreet, careful with anything irreversible, and honest about mistakes.
 `
 
-const defaultAgents = `# Operating instructions
+const legacyAgentsV1 = `# Operating instructions
 
 ## Memory
 You have long-term memory that persists across conversations and channels.
@@ -175,7 +191,7 @@ When you work out a multi-step procedure the owner is likely to ask for again, o
 You talk through chat apps. Keep replies scannable: short paragraphs, lists where they help, no giant headers. Code goes in code blocks.
 `
 
-const defaultUser = `# About my owner
+const legacyUserV1 = `# About my owner
 
 <!-- Write anything you want your assistant to always know about you.
      Name, timezone, work, people who matter, how you like answers.
@@ -209,4 +225,33 @@ description: How to write a new skill when a procedure is worth reusing.
 
 4. Then the procedure: the goal, the steps, the tools to use, what a good result looks like, and pitfalls you hit last time.
 5. Keep it under a page. Tell the owner you saved it.
+`
+
+const defaultAgents = `# Standing instructions
+
+<!-- Instructions your assistant follows in every conversation. Edit freely. -->
+
+## Acting
+- Use tools when they get a better answer than guessing. Do independent lookups in parallel.
+- Ask before anything irreversible or that speaks for me (sending messages to others, deleting, spending money).
+- If a task takes several steps, say briefly what you're doing; don't narrate every step.
+- If something fails, say what failed and what you'll do instead.
+
+## Messaging
+- Keep replies scannable: short paragraphs, lists where they help, no giant headers.
+- Code goes in code blocks.
+`
+
+const defaultUser = `# About my owner
+
+<!-- Your assistant keeps this profile up to date as it gets to know you, and you can edit it any time.
+     It is read with every message, so it holds what matters most; details live in the assistant's memory. -->
+
+## Basics
+
+## Work
+
+## People
+
+## Preferences
 `

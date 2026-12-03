@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -27,27 +28,33 @@ func parseCommand(text string) (cmd, args string, ok bool) {
 }
 
 var commandHelp = map[string]string{
-	"help":     "show commands",
-	"new":      "start a fresh conversation (memory is kept)",
-	"reset":    "same as !new",
-	"stop":     "stop what I'm doing right now",
-	"status":   "model, usage and memory stats",
-	"model":    "show or set the model for this conversation: !model smart | !model anthropic/claude-opus-5-5 | !model default",
-	"remember": "save a memory: !remember I prefer metric units",
-	"forget":   "forget a memory by id: !forget 12",
-	"memories": "list or search memories: !memories [query]",
-	"jobs":     "list scheduled tasks",
-	"cancel":   "cancel a scheduled task: !cancel 3",
-	"approve":  "approve a pairing code (owner): !approve ABCD1234",
-	"pending":  "list pending pairing requests (owner)",
+	"help":          "show commands",
+	"new":           "start a fresh conversation (memory is kept; the old one can be resumed)",
+	"reset":         "same as !new",
+	"conversations": "list this chat's conversations",
+	"resume":        "go back to a conversation: !resume 2 | !resume k3f9qa | !resume trip",
+	"fork":          "copy this conversation into a new one and continue there",
+	"rename":        "rename this conversation: !rename Trip to Lisbon",
+	"delete":        "delete a conversation: !delete 2 (no argument = this one)",
+	"stop":          "stop what I'm doing right now",
+	"status":        "model, usage and memory stats",
+	"model":         "show or set the model for this conversation: !model smart | !model anthropic/claude-opus-5-5 | !model default",
+	"remember":      "save a memory: !remember I prefer metric units",
+	"forget":        "forget a memory by id: !forget 12",
+	"memories":      "list or search memories: !memories [query]",
+	"jobs":          "list scheduled tasks",
+	"cancel":        "cancel a scheduled task: !cancel 3",
+	"approve":       "approve a pairing code (owner): !approve ABCD1234",
+	"pending":       "list pending pairing requests (owner)",
 }
 
-var commandOrder = []string{"help", "new", "stop", "status", "model", "remember", "forget", "memories", "jobs", "cancel", "approve", "pending"}
+var commandOrder = []string{"help", "new", "conversations", "resume", "fork", "rename", "delete", "stop", "status", "model", "remember", "forget", "memories", "jobs", "cancel", "approve", "pending"}
 
 // handleCommand runs a command. Returns false if the message should go to the agent instead.
 func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner bool, cmd, args string) bool {
 	to := channel.TargetOf(in)
 	key := sessionKey(in)
+	slot := SlotOf(in)
 	say := func(format string, a ...any) { g.reply(ctx, to, fmt.Sprintf(format, a...)) }
 
 	ownerOnly := map[string]bool{"remember": true, "forget": true, "memories": true, "jobs": true, "cancel": true, "approve": true, "pending": true, "model": true}
@@ -69,11 +76,74 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 		say("%s", b.String())
 
 	case "new", "reset":
-		g.lanes.Cancel(key)
-		if _, err := g.store.EnsureSession(ctx, store.Session{ID: key, Channel: in.Channel, ChatID: in.ChatID, ThreadID: in.ThreadID, UserID: in.UserID}); err == nil {
-			_ = g.store.ResetSession(ctx, key)
+		if _, err := g.NewConversation(ctx, slot); err != nil {
+			say("Error: %v", err)
+			return true
 		}
-		say("Fresh start. I still remember what I've learned about you.")
+		say("Fresh start. I still remember what I've learned about you; !conversations lists earlier chats.")
+
+	case "conversations", "chats":
+		list, err := g.Conversations(ctx, slot)
+		if err != nil {
+			say("Error: %v", err)
+			return true
+		}
+		if len(list) == 0 {
+			say("No conversations here yet.")
+			return true
+		}
+		var b strings.Builder
+		for i, c := range list {
+			if i == 20 {
+				fmt.Fprintf(&b, "…and %d more\n", len(list)-20)
+				break
+			}
+			mark := ""
+			if c.Active {
+				mark = " ← current"
+			}
+			fmt.Fprintf(&b, "%d. %s (%s · %d messages · %s)%s\n", i+1, cmp.Or(c.Title, "Untitled"), c.Short, c.Prompts, ago(c.Updated), mark)
+		}
+		b.WriteString("Use !resume <number> to go back to one.")
+		say("%s", b.String())
+
+	case "resume":
+		if args == "" {
+			say("Which one? !conversations lists them; then !resume <number>.")
+			return true
+		}
+		sess, err := g.ResumeConversation(ctx, slot, args)
+		if err != nil {
+			say("Can't resume %q: %v", args, err)
+			return true
+		}
+		say("Back to “%s”. Carry on where you left off.", cmp.Or(sess.Title, "Untitled"))
+
+	case "fork":
+		sess, _, err := g.ForkConversation(ctx, slot, args, 0)
+		if err != nil {
+			say("Can't fork: %v", err)
+			return true
+		}
+		say("Forked into “%s”. The original is unchanged (!conversations).", sess.Title)
+
+	case "rename":
+		if err := g.RenameConversation(ctx, slot, "", args); err != nil {
+			say("Can't rename: %v", err)
+			return true
+		}
+		say("Renamed to “%s”.", cleanTitle(args))
+
+	case "delete":
+		if err := g.DeleteConversation(ctx, slot, args); err != nil {
+			say("Can't delete: %v", err)
+			return true
+		}
+		if args == "" {
+			say("Deleted. This is a fresh conversation.")
+		} else {
+			say("Deleted.")
+		}
 
 	case "stop":
 		running, dropped := g.lanes.Cancel(key)
@@ -90,7 +160,7 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 		}
 
 	case "status":
-		sess, _ := g.store.GetSession(ctx, key)
+		sess, _ := g.session(ctx, slot)
 		model := "(default)"
 		if sess != nil && sess.Model != "" {
 			model = sess.Model
@@ -102,12 +172,12 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 			len(facts), strings.Join(g.router.Providers(), ", "))
 
 	case "model":
-		if _, err := g.store.EnsureSession(ctx, store.Session{ID: key, Channel: in.Channel, ChatID: in.ChatID, ThreadID: in.ThreadID, UserID: in.UserID}); err != nil {
+		sess, err := g.session(ctx, slot)
+		if err != nil {
 			say("Error: %v", err)
 			return true
 		}
 		if args == "" {
-			sess, _ := g.store.GetSession(ctx, key)
 			cur := "(default)"
 			if sess != nil && sess.Model != "" {
 				cur = sess.Model
@@ -116,7 +186,7 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 			return true
 		}
 		if args == "default" {
-			_ = g.store.SetSessionModel(ctx, key, "")
+			_ = g.store.SetSessionModel(ctx, sess.ID, "")
 			say("Using the default model.")
 			return true
 		}
@@ -125,7 +195,7 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 			say("Can't use that model: %v", err)
 			return true
 		}
-		_ = g.store.SetSessionModel(ctx, key, args)
+		_ = g.store.SetSessionModel(ctx, sess.ID, args)
 		say("Model set to %s (tries: %s).", args, strings.Join(chain, " → "))
 
 	case "remember":
@@ -243,4 +313,20 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// ago describes how long ago t was, briefly.
+func ago(t time.Time) string {
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+	return t.Format("2 Jan 2006")
 }

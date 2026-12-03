@@ -1,6 +1,11 @@
 package tui
 
-import "context"
+import (
+	"context"
+	"time"
+
+	"github.com/chewe-ai/chewe/internal/llm"
+)
 
 // Control is what the interface can change while the assistant runs:
 // providers, models and channels. The app implements it; every change is
@@ -26,6 +31,26 @@ type Control interface {
 	ConnectChannel(ctx context.Context, id string, fields map[string]string) (string, error)
 	// DisconnectChannel stops a channel and disables it in the config.
 	DisconnectChannel(id string) error
+
+	// Conversations in the terminal chat, most recent first.
+	Conversations(ctx context.Context) ([]ConversationInfo, error)
+	// Conversation is the active conversation: its title and everything said.
+	Conversation(ctx context.Context) (title string, msgs []TranscriptMessage, err error)
+	// NewConversation starts a fresh one; the current one can be resumed.
+	NewConversation(ctx context.Context) error
+	// ResumeConversation makes conversation id active.
+	ResumeConversation(ctx context.Context, id string) error
+	// ForkConversation copies the active conversation into a new one and
+	// switches to it. With before > 0 it keeps only the messages before
+	// that one and returns its text, to edit and send again.
+	ForkConversation(ctx context.Context, before int64) (resend string, err error)
+	// RenameConversation titles a conversation ("" = the active one).
+	RenameConversation(ctx context.Context, id, title string) error
+	// DeleteConversation deletes a conversation ("" = the active one).
+	DeleteConversation(ctx context.Context, id string) error
+
+	// SetTheme saves the interface theme ("auto" or a theme id).
+	SetTheme(id string) error
 
 	// ConfigPath is the file changes are saved to.
 	ConfigPath() string
@@ -77,4 +102,21 @@ type Field struct {
 	Secret           bool
 	Optional         bool
 	Default          string
+}
+
+// ConversationInfo describes one conversation.
+type ConversationInfo struct {
+	ID, Short, Title string
+	Preview          string // the last thing you said
+	Prompts          int    // messages you sent
+	Updated          time.Time
+	Active           bool
+	Forked           bool
+}
+
+// TranscriptMessage is one stored message.
+type TranscriptMessage struct {
+	ID      int64
+	Message llm.Message
+	At      time.Time
 }

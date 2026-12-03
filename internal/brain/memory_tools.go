@@ -30,9 +30,36 @@ func (b *Brain) Tools() []tools.Tool {
 	}
 	kinds := `"enum":["fact","preference","lesson","note"]`
 
+	type profileArgs struct {
+		File    string `json:"file"`
+		Section string `json:"section"`
+		Mode    string `json:"mode"`
+		Content string `json:"content"`
+	}
 	return []tools.Tool{
+		tools.New("profile_update",
+			"Edit one section of an identity file. file: \"user\" (USER.md, the owner profile: sections Basics, Work, People, Preferences), "+
+				"\"soul\" (your persona; only when the owner asks you to change), \"agents\" (the owner's standing instructions; only when they ask), "+
+				"\"heartbeat\" (what to check on each heartbeat). mode: append (add lines; existing lines are skipped), "+
+				"replace (the section becomes content: use it to correct or condense), remove (delete lines containing content; empty content deletes the section). "+
+				"Write short markdown bullet lines (\"- Lives in Lusaka, Zambia (CAT, UTC+2)\"). Returns the section as it now reads. Previous versions are kept in .history/.",
+			`{"type":"object","properties":{"file":{"type":"string","enum":["user","soul","agents","heartbeat"]},"section":{"type":"string"},"mode":{"type":"string","enum":["append","replace","remove"]},"content":{"type":"string"}},"required":["file","section","mode"]}`,
+			tools.RiskOwner,
+			func(_ context.Context, _ tools.Caller, a profileArgs) (string, error) {
+				file, ok := ProfileFile(a.File)
+				if !ok {
+					return "", fmt.Errorf("file must be user, soul, agents or heartbeat")
+				}
+				out, err := b.ws.EditSection(SectionEdit{File: file, Section: a.Section, Mode: a.Mode, Content: a.Content})
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("%s updated. ## %s now reads:\n%s", file, strings.TrimLeft(strings.TrimSpace(a.Section), "# "), out), nil
+			}),
 		tools.New("memory_save",
-			"Save something worth remembering long-term about the owner or their world. kind: fact (true things: people, projects, places, routines), preference (how they like things done), lesson (guidance for yourself learned from a mistake or feedback), note (anything else). Write it as a self-contained sentence.",
+			"Save a specific detail worth remembering long-term: project or client details, facts about people, events and dates, decisions, follow-ups. "+
+				"Essentials about the owner (name, location, timezone, roles, key people, standing preferences) go in their profile with profile_update instead, not here. "+
+				"kind: fact (true things), preference (a narrow preference not worth the profile), lesson (guidance for yourself from a mistake or feedback: \"When X, do Y\"), note (anything else). Write one self-contained sentence.",
 			`{"type":"object","properties":{"content":{"type":"string"},"kind":{"type":"string",`+kinds+`},"confidence":{"type":"number","description":"0-1, default 0.8"}},"required":["content","kind"]}`,
 			tools.RiskOwner,
 			func(ctx context.Context, c tools.Caller, a saveArgs) (string, error) {
@@ -41,6 +68,11 @@ func (b *Brain) Tools() []tools.Tool {
 				}
 				if a.Confidence <= 0 || a.Confidence > 1 {
 					a.Confidence = 0.8
+				}
+				if a.Kind != store.KindLesson {
+					if line, ok := b.inProfile(a.Content); ok {
+						return fmt.Sprintf("not saved: the owner profile already says %q. Edit the profile with profile_update if it changed.", line), nil
+					}
 				}
 				// Avoid near-duplicates: update the closest match instead.
 				if similar, _ := b.st.SearchMemories(ctx, a.Content, 3); len(similar) > 0 {
@@ -127,4 +159,15 @@ func wordSet(s string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// inProfile reports whether the owner profile already records content,
+// returning the matching line.
+func (b *Brain) inProfile(content string) (string, bool) {
+	for _, l := range b.ws.Lines(UserFile) {
+		if Similarity(l, content) >= 0.6 {
+			return l, true
+		}
+	}
+	return "", false
 }

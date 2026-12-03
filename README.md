@@ -45,7 +45,19 @@ Four layers, each depending only on the one below it:
 
 **Harness layer.** Runs the loop: build request → stream → run tool calls in parallel (per-call timeout, panic recovery, schema-strict args) → feed results back. Every message is persisted as it happens. A crash mid-turn is repaired on the next turn (missing tool results get synthetic error results), malformed tool JSON is sanitised before storage. History is append-only, so prompt caches stay valid. Long conversations are compacted into a summary at a clean turn boundary. Lanes run each conversation in order while conversations run in parallel, and messages that arrive while the agent is busy are merged into one turn.
 
-**AI layer.** The agent's identity and instructions are plain files in its workspace (`SOUL.md`, `AGENTS.md`, `USER.md`, `HEARTBEAT.md`, `skills/*/SKILL.md`), editable by you and by the agent. Long-term memory (facts, preferences, lessons, notes) lives in SQLite with full-text search. Relevant memories are recalled into each turn, and preferences and lessons sit in the cached system prompt. The **learner** reviews each conversation once it goes quiet, together with your 👍/👎 reactions. From that it adds, corrects or retires memories, writes lessons ("when X, do Y") from corrections, and saves reusable procedures as new skills. Strangers never see your memories, profile or owner-only tools.
+**AI layer.** What the assistant knows lives in two places, and each thing goes in exactly one:
+
+| Where | What | Edited by |
+|---|---|---|
+| `USER.md` | your profile: Basics, Work, People, Preferences. Read with every message, so it stays a short summary | the assistant as it learns, and you |
+| `SOUL.md` | the assistant's persona and voice | the assistant, only when you ask it to change |
+| `AGENTS.md` | your standing instructions to it | you (the assistant only when asked) |
+| `HEARTBEAT.md` | what it checks on each heartbeat | you, or the assistant when you ask |
+| memory (SQLite, full-text search) | everything more specific: project and people details, events, decisions, follow-ups, and lessons ("when X, do Y") | the assistant |
+
+The assistant edits the files section by section with its `profile_update` tool. Each file is capped at 8,000 characters, and previous versions are kept in `workspace/.history/`. It won't save a memory that repeats your profile. Relevant memories are recalled into each turn.
+
+The **learner** reviews each conversation once it goes quiet, together with your 👍/👎 reactions. It updates your profile, adds, corrects or retires memories, writes lessons from corrections, and saves reusable procedures as skills. Once a day, when anything changed, it also **consolidates**: essentials that ended up in memory move into your profile, duplicates are merged, and contradictions resolve in favour of the newest information. `/profile` shows what it knows about you (`/profile soul` its persona). Strangers never see your profile, memories or owner-only tools.
 
 **Channel layer.** Adapters implement `Start`/`Send` (plus optional typing, live edits, raw deltas). The gateway handles access (owner list; strangers get a pairing code you approve), group behaviour (answer when mentioned), chat commands, streaming replies by editing one message, reconnecting with backoff, scheduled tasks the agent creates itself, and an optional heartbeat that checks in only when something needs you.
 
@@ -92,9 +104,47 @@ only downloaded from people allowed to talk to the assistant (up to 25 MB).
 The assistant can send files back with its `send_file` tool, as a real
 attachment on Slack and Discord. In the terminal it shows you the path.
 
+## Conversations
+
+Every chat (the terminal, a Slack DM or thread, a Discord channel) keeps
+its conversations. Starting a new one never loses the old one, and what the
+assistant has learned about you is shared by all of them.
+
+| Command | |
+|---|---|
+| `/new` | start a fresh conversation |
+| `/resume [search]` | go back to an earlier one: a searchable list, most recent first, with what you last said |
+| `/fork` | branch off a copy and carry on there; the original stays as it is. Pick one of your messages to start again from just before it, with that message back in the input to edit |
+| `/rename [title]` | conversations are named automatically from how they start; this changes the name |
+| `/delete [search]` | delete one, after confirming |
+
+The terminal opens where you left off, showing the conversation so far,
+and the footer shows which conversation you are in. Switching while a reply
+is being written stops it; anything you had queued goes back into the input.
+On Slack and Discord, `!conversations` lists them by number for `!resume 2`.
+
+## Themes
+
+Type `/theme` to pick one. Moving through the list previews each theme
+live; enter keeps it and esc goes back. Your choice is saved (`ui.theme` in
+the config), and `CHEWE_THEME=<name>` overrides it for a single run.
+
+| Theme | |
+|---|---|
+| `auto` (default) | follows your terminal: Chewe on dark backgrounds, Chewe Light on light ones |
+| `chewe`, `chewe-light`, `mono` | use your terminal's own background |
+| `midnight`, `dracula`, `nord`, `gruvbox`, `tokyo-night`, `catppuccin`, `rose-pine` | dark, and repaint the terminal background |
+| `solarized-light`, `paper` | light, and repaint the terminal background |
+
+A theme colours everything: the banner, messages, tool activity, dialogs,
+the input box, and rendered markdown (headings, links, code). Themes that
+repaint the background restore your terminal's colours when you quit. Every
+theme is tested for readable contrast.
+
 ## Chat commands
 
-In the terminal, type `/` to open the command palette.
+In the terminal, type `/` to open the command palette. `/help` lists every
+command and key, and `/help <command>` explains one, with examples.
 
 | Setup | |
 |---|---|
@@ -105,8 +155,10 @@ In the terminal, type `/` to open the command palette.
 | `/channels`, `/disconnect` | see / stop channels |
 | `/pending`, `/approve <code>` | let people who asked talk to your assistant |
 | `/attach [path]`, `/paste` | attach files or a clipboard screenshot |
+| `/theme [name]` | change the colour theme, with live preview |
 
-These also work in every channel: `/new` `/stop` `/status` `/model <ref>`
+These also work in every channel: `/new` `/conversations` `/resume <n>`
+`/fork` `/rename <title>` `/delete [n]` `/stop` `/status` `/model <ref>`
 `/remember <text>` `/memories [query]` `/forget <id>` `/jobs` `/cancel <id>`.
 Use the `!` prefix on Slack, which reserves `/`.
 

@@ -74,12 +74,18 @@ func (b *Brain) System(ctx context.Context, caller tools.Caller) []llm.SystemBlo
 		}
 	}
 
-	add("operating_instructions", b.ws.Read("AGENTS.md"))
-	add("soul", b.ws.Read("SOUL.md"))
+	add("soul", b.ws.ForPrompt(SoulFile))
+	add("standing_instructions", b.ws.ForPrompt(AgentsFile))
 
 	if caller.IsOwner {
-		add("owner_profile", b.ws.Read("USER.md"))
-		add("learned_preferences", b.memoryList(ctx, store.KindPreference, b.cfg.MaxPreferences))
+		add("how_you_keep_knowledge", coreKnowledge)
+		if b.ws.IsBlank(UserFile) {
+			add("owner_profile", "(empty: you don't know your owner yet.) Get to know them naturally as you help; don't interrogate. "+
+				"Whenever they tell you about themselves (or share a bio or an about-me), record it here with profile_update.")
+		} else {
+			add("owner_profile", b.ws.ForPrompt(UserFile))
+		}
+		add("other_learned_preferences", b.memoryList(ctx, store.KindPreference, b.cfg.MaxPreferences))
 		add("learned_lessons", b.memoryList(ctx, store.KindLesson, b.cfg.MaxLessons))
 	} else {
 		add("privacy", "You are talking with someone other than your owner. Be helpful and friendly, "+
@@ -161,3 +167,24 @@ func formattingHint(channel string) string {
 	}
 	return ""
 }
+
+// coreKnowledge is how the assistant organises what it knows. It is built in
+// (not a workspace file) so every install follows the current rules.
+const coreKnowledge = `You keep what you know about your owner in two places. Each thing goes in exactly one of them.
+
+1. The owner profile (USER.md, shown as <owner_profile>). It is read with every message, so it holds the essentials, under these sections:
+   - Basics: name and how to address them, where they live, timezone, languages.
+   - Work: roles, employer or business, main projects and clients (one line each).
+   - People: the people who matter to them and who they are.
+   - Preferences: standing preferences (how they like answers, tools they use, working hours).
+   Update it with profile_update as soon as you learn something that belongs there, and always when they tell you about themselves or share a bio or profile. Record only what you were told or clearly observed; don't fill gaps with guesses. Keep each line short. When something changes, replace or remove the old line instead of adding a contradiction.
+
+2. Long-term memory (memory_save, memory_search, memory_update, memory_forget) for everything more specific: details of projects and clients, facts about people, events and dates, decisions, plans to follow up on, and lessons for yourself (kind "lesson", phrased "When X, do Y") from corrections and feedback. Relevant memories are recalled into each turn automatically; search when you need more.
+
+Never store the same thing in both. Never store secrets (passwords, keys, card numbers) or what only matters right now.
+
+Your persona is SOUL.md (<soul>): change it with profile_update (file "soul") only when the owner asks you to be different, such as a new tone, name or habit. AGENTS.md (<standing_instructions>) is the owner's own instructions to you: change it only when they ask you to always or never do something. When they want something checked on every heartbeat, add it to HEARTBEAT.md (file "heartbeat").
+
+After changing a file, say so in a few words ("Added that to your profile."). Your knowledge also improves on its own: after conversations you review what you learned.
+
+Skills are reusable procedures in your workspace. When a task matches a skill's description, read its SKILL.md with workspace_read first and follow it. When you work out a multi-step procedure the owner is likely to want again, offer to save it as a skill.`

@@ -146,6 +146,25 @@ CREATE TABLE usage (
   created_at  INTEGER NOT NULL
 );
 `,
+	// 2: several conversations per chat, with titles and forks
+	`
+ALTER TABLE sessions ADD COLUMN slot TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN parent_id TEXT NOT NULL DEFAULT '';
+UPDATE sessions SET slot = id;
+CREATE INDEX sessions_slot ON sessions(slot, updated_at);
+CREATE TABLE active_sessions (
+  slot       TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL
+);
+`,
+	// 3: small pieces of state (e.g. when knowledge was last consolidated)
+	`
+CREATE TABLE kv (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

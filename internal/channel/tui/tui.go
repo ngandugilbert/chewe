@@ -23,6 +23,9 @@ type Info struct {
 	Model     string
 	Memory    string
 	Workspace string
+	// Theme is the saved theme setting: a theme id, or "auto"/"" to follow
+	// the terminal background.
+	Theme string
 }
 
 // Adapter implements channel.Channel, DeltaWriter and Activity.

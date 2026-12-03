@@ -125,6 +125,9 @@ func commands() []command {
 		{name: "theme", args: "[name]", desc: "colour theme", group: groupApp, run: cmdTheme,
 			usage:    "Without a name, a list opens with a live preview. Names: auto, chewe, chewe-light, midnight, dracula, nord, gruvbox, tokyo-night, catppuccin, rose-pine, solarized-light, paper, mono.",
 			examples: []string{"/theme", "/theme nord"}},
+		{name: "update", desc: "check for a newer version of Chewe", group: groupApp, run: cmdUpdate,
+			usage: "Looks for a newer release and shows the command that installs it. Chewe also checks once a day on its own and tells you when there is one " +
+				"(update_check: false in the config turns that off)."},
 		{name: "help", args: "[command]", desc: "commands and keys", group: groupApp, run: cmdHelp,
 			examples: []string{"/help", "/help attach"}},
 		{name: "clear", desc: "clear the screen", group: groupApp, usage: "Only the screen is cleared: the conversation continues. Use /new for a fresh one.", run: func(m *model, _ string) tea.Cmd { m.entries = nil; return nil }},

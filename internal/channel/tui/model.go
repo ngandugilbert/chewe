@@ -168,7 +168,7 @@ func (m *model) useTheme(t Theme) {
 }
 
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, m.sp.Tick, m.onboard(), tea.RequestBackgroundColor, m.loadConversation())
+	return tea.Batch(textarea.Blink, m.sp.Tick, m.onboard(), tea.RequestBackgroundColor, m.loadConversation(), m.checkUpdate(false))
 }
 
 // onboard guides a first run: connect a provider, then pick a model.
@@ -332,6 +332,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case convLoadedMsg:
 		return m, m.onConvLoaded(msg)
+
+	case updateMsg:
+		m.onUpdate(msg)
 
 	case convTitleMsg:
 		m.convTitle = string(msg)

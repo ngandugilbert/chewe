@@ -172,7 +172,8 @@ func New(cfg *config.Config, opts Options, log *slog.Logger) (*App, error) {
 		ui = tui.New(tui.Info{
 			Name: cfg.Agent.Name, Version: opts.Version,
 			Memory: fmt.Sprintf("%d memories", len(mems)), Workspace: cfg.Workspace,
-			Theme: cmp.Or(os.Getenv("CHEWE_THEME"), cfg.UI.Theme),
+			Theme:       cmp.Or(os.Getenv("CHEWE_THEME"), cfg.UI.Theme),
+			CheckUpdate: updateChecker(cfg, opts.Version),
 		})
 		chans = append(chans, ui)
 	case opts.Terminal:
@@ -261,6 +262,11 @@ func policyOf(a config.AccessConfig) gateway.ChannelPolicy {
 
 // Run blocks until ctx ends.
 func (a *App) Run(ctx context.Context) error {
+	if a.opts.Remote && !a.opts.TUI { // chewe serve; the terminal shows its own notice
+		if check := updateChecker(a.Config, a.opts.Version); check != nil {
+			go logUpdates(ctx, check, a.log)
+		}
+	}
 	if a.Config.HealthAddr != "" && a.opts.Remote && !a.opts.TUI { // chewe serve, not chat
 		if err := serveHealth(ctx, a.Config.HealthAddr, HealthHandler(a.opts.Version, a.Gateway.Health), a.log); err != nil {
 			return fmt.Errorf("health_addr: %w", err)

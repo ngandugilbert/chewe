@@ -21,10 +21,12 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/chewe-ai/chewe/internal/app"
 	"github.com/chewe-ai/chewe/internal/config"
 	"github.com/chewe-ai/chewe/internal/store"
+	"github.com/chewe-ai/chewe/internal/update"
 	"golang.org/x/term"
 )
 
@@ -75,6 +77,7 @@ func run(args []string) error {
 		return nil
 	case "version":
 		fmt.Println("chewe", version)
+		printUpdate(*cfgPath)
 		return nil
 	case "init":
 		return initConfig(*cfgPath)
@@ -247,6 +250,23 @@ func initConfig(path string) error {
 	}
 	fmt.Printf("wrote %s — set your provider API key, then run `chewe chat`\n", path)
 	return nil
+}
+
+// printUpdate tells someone running `chewe version` in a terminal about a
+// newer release. Scripts (output not a terminal) get only the version line.
+func printUpdate(cfgPath string) {
+	if !term.IsTerminal(int(os.Stdout.Fd())) || update.Disabled() || !update.Checkable(version) {
+		return
+	}
+	if cfg, err := config.Load(cfgPath); err == nil && !cfg.UpdateChecks() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if rel, err := update.NewChecker(version).Check(ctx, false); err == nil && rel != nil {
+		fmt.Println()
+		fmt.Println(update.Notice(version, *rel))
+	}
 }
 
 func dbPath(cfg *config.Config) string { return cfg.DataDir + string(os.PathSeparator) + "chewe.db" }

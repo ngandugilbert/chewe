@@ -30,6 +30,9 @@ type Config struct {
 	// HealthAddr, when set (e.g. 127.0.0.1:8080), serves GET /healthz with
 	// the version and each channel's state for `chewe serve`.
 	HealthAddr string `yaml:"health_addr"`
+	// UpdateCheck looks for a newer release once a day and says how to
+	// install it (default true; CHEWE_NO_UPDATE_CHECK=1 also turns it off).
+	UpdateCheck *bool `yaml:"update_check"`
 
 	// Path is the file this config was loaded from.
 	Path string `yaml:"-"`
@@ -329,6 +332,9 @@ func (c *Config) Location() *time.Location {
 	}
 	return time.Local
 }
+
+// UpdateChecks reports whether to look for new releases.
+func (c *Config) UpdateChecks() bool { return c.UpdateCheck == nil || *c.UpdateCheck }
 
 // LearningEnabled reports whether the learning loop runs (default true).
 func (c *Config) LearningEnabled() bool { return c.Learning.Enabled == nil || *c.Learning.Enabled }

@@ -6,6 +6,7 @@ timezone: Africa/Lusaka       # your IANA timezone, used for schedules and the c
 log_level: info
 # log_format: json             # text (default) or json, for log collectors
 # health_addr: 127.0.0.1:8080  # serve GET /healthz for monitoring (chewe serve)
+# update_check: false          # don't look for new releases (on by default, once a day)
 
 agent:
   name: Chewe

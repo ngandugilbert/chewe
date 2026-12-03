@@ -26,6 +26,17 @@ type Info struct {
 	// Theme is the saved theme setting: a theme id, or "auto"/"" to follow
 	// the terminal background.
 	Theme string
+	// CheckUpdate looks for a newer release (force skips the daily cache).
+	// nil turns update notices and /update off.
+	CheckUpdate func(ctx context.Context, force bool) (UpdateStatus, error)
+}
+
+// UpdateStatus is the result of an update check.
+type UpdateStatus struct {
+	Current   string // the running version
+	Latest    string // the newest release on this version's track ("" if none)
+	Available bool   // Latest is newer than Current
+	Notice    string // what to tell the owner when Available: the version and the command to run
 }
 
 // Adapter implements channel.Channel, DeltaWriter and Activity.

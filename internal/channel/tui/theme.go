@@ -189,7 +189,7 @@ func applyTheme(t Theme) {
 	colText, colMuted, colFaint = t.Text, t.Muted, t.Faint
 	colBorder, colUserBg, colChipBg = t.Border, t.UserBg, t.ChipBg
 
-	styleUserBody = lipgloss.NewStyle().Foreground(colText).Background(colUserBg).Padding(1, 1)
+	styleUserBody = lipgloss.NewStyle().Foreground(colText).Background(colUserBg).Padding(0, 1)
 	styleLive = lipgloss.NewStyle().Foreground(colText).PaddingLeft(2)
 	styleSys = lipgloss.NewStyle().Foreground(colMuted).
 		Border(lipgloss.NormalBorder(), false, false, false, true).

@@ -10,6 +10,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	// The time zone database, built in: Windows has none, and release builds
+	// can't rely on Go's copy being on the machine (about 450 KB).
+	_ "time/tzdata"
 
 	"gopkg.in/yaml.v3"
 

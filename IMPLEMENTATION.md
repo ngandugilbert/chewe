@@ -401,9 +401,13 @@ Use the `!` prefix on Slack, which reserves `/`.
 `chewe.yaml` and `.env` (mode 600) in one folder with `data_dir` pointing
 at it, and run it under a supervisor that restarts it:
 
-- **systemd**: `deploy/chewe.service` is a hardened unit (its own user,
-  read-only system, writes only to `/var/lib/chewe`), with the setup steps
-  at the top.
+- **systemd**: `install.sh --service` installs the binary to
+  `/usr/local/bin`, creates a `chewe` system user with its data in
+  `/var/lib/chewe`, and installs and enables `deploy/chewe.service`, a
+  hardened unit (read-only system, writes only to `/var/lib/chewe`). You then
+  set it up once with `sudo -u chewe -H chewe -config /var/lib/chewe/chewe.yaml chat`
+  and `sudo systemctl start chewe`. Running the installer again updates the
+  binary and restarts the service. The unit file also lists the manual steps.
 - **Docker**: `docker run -d --restart unless-stopped -v chewe-data:/data
   ghcr.io/<owner>/chewe` reads `/data/chewe.yaml`; set `data_dir: /data`.
 - **Binaries** for Linux, macOS and Windows (amd64, arm64) are attached to

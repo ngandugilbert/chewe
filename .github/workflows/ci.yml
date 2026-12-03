@@ -28,6 +28,8 @@ jobs:
       - name: go mod tidy
         run: go mod tidy -diff
       - run: go vet ./...
+      - name: shellcheck install.sh
+        run: shellcheck --severity=warning install.sh
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 

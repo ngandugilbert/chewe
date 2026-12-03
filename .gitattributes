@@ -1,4 +1,2 @@
-# Keep source files LF everywhere (gofmt style); stops CRLF conversion warnings on Windows.
-* text=auto eol=lf
-*.exe binary
-*.db binary
+*.sh text eol=lf
+*.ps1 text eol=crlf

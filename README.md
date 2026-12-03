@@ -69,9 +69,34 @@ like.
 
 ## Get started
 
-**1. Install.** Download the binary for your system from the
-[releases page](https://github.com/ngandugilbert/chewe/releases), or build it
-yourself with [Go](https://go.dev/dl/):
+**1. Install.** Copy the line for your machine into a terminal. It downloads
+the latest release, checks it against the published checksum, installs it, and
+adds `chewe` to your PATH.
+
+**Linux and macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ngandugilbert/chewe/main/install.sh | sh
+```
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/ngandugilbert/chewe/main/install.ps1 | iex
+```
+
+**Linux server, as an always-on service** (also sets up a `chewe` system user
+and a systemd service, then tells you the two commands to finish):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ngandugilbert/chewe/main/install.sh | sh -s -- --service
+```
+
+Run the same line again to update; a running service restarts on the new
+version. Add `--version v0.1.0` (or set `CHEWE_VERSION` on Windows) for a
+particular release. You can also download a build from the
+[releases page](https://github.com/ngandugilbert/chewe/releases), or build
+from source with [Go](https://go.dev/dl/):
 
 ```sh
 git clone https://github.com/ngandugilbert/chewe
@@ -104,9 +129,9 @@ then pick a model from the provider's live list.
 ## Keep it running
 
 To keep Chewe available in Slack or Discord when your terminal is closed, run
-`chewe serve` on a computer or server that stays on. There's a ready-made
-systemd service and a Docker image (`ghcr.io/ngandugilbert/chewe`), plus a
-health check for monitoring. See
+`chewe serve` on a computer or server that stays on. On Linux, the installer's
+`--service` option sets this up for you. There's also a Docker image
+(`ghcr.io/ngandugilbert/chewe`) and a health check for monitoring. See
 [Running in production](IMPLEMENTATION.md#running-in-production).
 
 ## Learn more

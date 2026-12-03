@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/chewe-ai/chewe/internal/oauth"
+	"github.com/chewe-ai/chewe/internal/secrets"
 )
 
 // ProtocolVersion is the MCP revision this client asks for. Servers answer
@@ -286,7 +286,7 @@ type stdioTransport struct {
 func startStdio(s Server) (*stdioTransport, error) {
 	cmd := exec.Command(s.Command, s.Args...) // #nosec G204 -- a server the owner installed
 	cmd.Dir = s.Cwd
-	cmd.Env = os.Environ()
+	cmd.Env = secrets.Env() // a server gets chewe's keys only through its own env block
 	for k, v := range s.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}

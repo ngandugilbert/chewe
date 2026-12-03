@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chewe-ai/chewe/internal/secrets"
 	"github.com/chewe-ai/chewe/internal/tools"
 )
 
@@ -85,7 +86,8 @@ func (m *Processes) start(command string) (*Process, error) {
 		cmd = exec.Command("sh", "-c", command)
 	}
 	cmd.Dir = m.Workdir
-	cmd.Env = append(os.Environ(),
+	// Without chewe's own keys and tokens: a prompt-injected "env" must not print them.
+	cmd.Env = append(secrets.Env(),
 		"CI=true",      // tools skip interactive prompts and spinners
 		"BROWSER=none", // create-react-app & co. must not open a browser
 		"FORCE_COLOR=0", "NO_COLOR=1",

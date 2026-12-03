@@ -40,6 +40,33 @@ func Time() tools.Tool {
 		})
 }
 
+// nonPublic are ranges that aren't the public internet beyond those net.IP
+// already names: "this network", carrier-grade NAT (Tailscale lives here),
+// IETF protocol assignments, benchmarking, reserved, and NAT64.
+var nonPublic = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48"} {
+		_, n, _ := net.ParseCIDR(c)
+		out = append(out, n)
+	}
+	return out
+}()
+
+// publicIP reports whether ip is an ordinary internet address, so web_fetch
+// can't be pointed at the host, the LAN, a tailnet or cloud metadata.
+func publicIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	for _, n := range nonPublic {
+		if n.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 // WebFetch returns a tool that downloads a URL and returns readable text.
 // Private and loopback addresses are refused unless allowPrivate is set, so a
 // prompt-injected page cannot make the agent probe the local network.
@@ -63,7 +90,7 @@ func WebFetch(allowPrivate bool) tools.Tool {
 					return nil, err
 				}
 				for _, ip := range ips {
-					if !allowPrivate && (ip.IP.IsLoopback() || ip.IP.IsPrivate() || ip.IP.IsLinkLocalUnicast() || ip.IP.IsUnspecified()) {
+					if !allowPrivate && !publicIP(ip.IP) {
 						return nil, fmt.Errorf("refusing to fetch private address %s", ip.IP)
 					}
 				}

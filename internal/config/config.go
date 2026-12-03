@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/chewe-ai/chewe/internal/secrets"
 )
 
 // Config is the whole configuration.
@@ -228,6 +230,7 @@ func Load(path string) (*Config, error) {
 	}
 	expanded := envRef.ReplaceAllStringFunc(string(raw), func(m string) string {
 		sub := envRef.FindStringSubmatch(m)
+		secrets.HideIfSecret(sub[1]) // keep it out of commands the assistant runs
 		if v, ok := os.LookupEnv(sub[1]); ok && v != "" {
 			return v
 		}

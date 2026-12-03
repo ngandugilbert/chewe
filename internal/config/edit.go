@@ -10,6 +10,8 @@ import (
 	"sync"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/chewe-ai/chewe/internal/secrets"
 )
 
 // Editor changes chewe.yaml in place. It edits the YAML node tree, so the
@@ -153,6 +155,7 @@ func (e *Editor) SetSecret(key, value string) error {
 	if strings.ContainsAny(value, "\r\n") {
 		return fmt.Errorf("value for %s must be a single line", key)
 	}
+	secrets.Hide(key) // everything setup stores in .env is a credential
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	path := e.EnvPath()

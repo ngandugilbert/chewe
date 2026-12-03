@@ -119,25 +119,40 @@ func (r Rule) Matches(tool string, args json.RawMessage) bool {
 	return wildcard(r.Pattern, subj, false)
 }
 
-// shellParts splits a command into the commands it runs. ok is false when
-// the command substitutes other commands ($(…), backticks), which no
-// pattern can vouch for.
+// shellParts splits a command into the commands it runs, for allow rules.
+// ok is false when no pattern can vouch for the command: it runs other
+// commands inside it ($(…), backticks, <(…) in sh; (…), @(…), $(…) in
+// PowerShell, where parentheses in an argument run what's inside), or it
+// writes a file with > (so an allowed "git log" can't overwrite ~/.bashrc).
+// Redirects to the null device or to another stream are fine.
 func shellParts(cmd string) (parts []string, ok bool) {
-	if strings.Contains(cmd, "$(") || strings.Contains(cmd, "`") {
+	if strings.ContainsAny(cmd, "`()") {
 		return nil, false
 	}
-	cmd = redirects.Replace(cmd) // 2>&1 and &> redirect output; they don't start commands
+	cmd = harmlessRedirect.ReplaceAllString(cmd, " ")
+	if strings.Contains(cmd, ">") {
+		return nil, false
+	}
+	return splitShell(cmd), true
+}
+
+// splitShell splits a command at ;, &, |, &&, || and line breaks.
+func splitShell(cmd string) []string {
+	var parts []string
 	for _, p := range shellSep.Split(cmd, -1) {
 		if p = strings.TrimSpace(p); p != "" {
 			parts = append(parts, p)
 		}
 	}
-	return parts, true
+	return parts
 }
 
 var (
-	shellSep  = regexp.MustCompile(`&&|\|\||[;|&\n]`)
-	redirects = strings.NewReplacer(">&", ">", "&>", ">", "<&", "<")
+	shellSep = regexp.MustCompile(`&&|\|\||[;|&\r\n]`)
+	// harmlessRedirect matches 2>&1, &>/dev/null, >$null, 2>NUL and the like.
+	harmlessRedirect = regexp.MustCompile(`(?i)(?:\d|&|\*)?>>?\s*(?:&\d|/dev/null\b|\$null\b|nul\b)`)
+	// nested marks where a command can start inside another one.
+	nested = strings.NewReplacer("$(", ";", "@(", ";", "<(", ";", ">(", ";", "(", ";", ")", ";", "`", ";", "{", ";", "}", ";")
 )
 
 // allowsShell reports whether rules allow every part of a shell command.
@@ -162,8 +177,7 @@ func touchesShell(rules []Rule, cmd string) bool {
 	if anyMatch(rules, "shell", args) {
 		return true
 	}
-	parts, _ := shellParts(strings.NewReplacer("$(", ";", "`", ";", ")", ";").Replace(cmd))
-	for _, p := range parts {
+	for _, p := range splitShell(nested.Replace(cmd)) {
 		args, _ := json.Marshal(map[string]string{"command": p})
 		if anyMatch(rules, "shell", args) {
 			return true

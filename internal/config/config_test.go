@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/chewe-ai/chewe/internal/secrets"
 )
 
 func TestDotEnvFeedsConfig(t *testing.T) {
@@ -17,5 +19,8 @@ func TestDotEnvFeedsConfig(t *testing.T) {
 	}
 	if p := c.Providers["p"]; p.APIKey != "abc123" || p.BaseURL != "http://x" {
 		t.Fatalf("got %+v", p)
+	}
+	if !secrets.Hidden("CHEWE_TEST_KEY") || secrets.Hidden("CHEWE_TEST_URL") {
+		t.Fatal("the key the config reads must be hidden from commands; the URL must not")
 	}
 }

@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chewe — the AI assistant that remembers you</title>
+<meta name="description" content="Chewe is an open-source personal AI assistant that runs on your own machine. Talk to it in the terminal, Slack or Discord, use any model, and keep everything it learns in files you can read.">
+<meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141311" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%231b1a17'/><path d='M43 23a14 14 0 1 0 0 18' fill='none' stroke='%23f2f0ea' stroke-width='7' stroke-linecap='round'/><circle cx='45' cy='32' r='4.5' fill='%23e8590c'/></svg>">
+<style>
+:root{
+  --paper:#f7f4ee; --card:#fffdf9; --ink:#1b1a17; --soft:#3d3a34; --mute:#6f695f; --line:#e4ded3; --line2:#d6cfc2;
+  --accent:#d9480f; --accent-ink:#b23a0a; --tint:#fbe9dc;
+  --term:#1a1917; --term-line:#2c2a26; --term-ink:#e9e5dc; --term-mute:#8c8579;
+  --serif:"Iowan Old Style","Palatino Linotype","Book Antiqua",Palatino,"Source Serif Pro",Georgia,serif;
+  --sans:Inter,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+  --mono:"JetBrains Mono","Cascadia Code","SF Mono",ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --paper:#141311; --card:#1c1b18; --ink:#efebe3; --soft:#d3cdc2; --mute:#9b9488; --line:#2a2824; --line2:#38352f;
+  --accent:#f07a3c; --accent-ink:#f59a68; --tint:#2e1f16;
+  --term:#0e0d0c; --term-line:#262420;
+}}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{background:var(--paper);color:var(--ink);font:17px/1.6 var(--sans);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:inherit}
+code{font-family:var(--mono);font-size:.86em}
+p code,li code{background:var(--card);border:1px solid var(--line);border-radius:5px;padding:.08em .38em;white-space:nowrap}
+::selection{background:var(--accent);color:#fff}
+.wrap{max-width:1140px;margin:0 auto;padding:0 32px}
+@media(max-width:640px){.wrap{padding:0 20px}}
+svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* nav */
+nav{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--paper) 86%,transparent);backdrop-filter:saturate(1.4) blur(12px);-webkit-backdrop-filter:saturate(1.4) blur(12px);border-bottom:1px solid transparent;transition:border-color .2s}
+nav.stuck{border-bottom-color:var(--line)}
+nav .wrap{display:flex;align-items:center;gap:30px;height:64px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;margin-right:auto;font:600 22px/1 var(--serif);letter-spacing:-.01em}
+.brand svg{width:28px;height:28px}
+nav .l{font-size:15px;color:var(--mute);text-decoration:none;transition:color .15s}
+nav .l:hover{color:var(--ink)}
+.gh{display:inline-flex;align-items:center;gap:8px;font-size:14.5px;font-weight:550;text-decoration:none;padding:8px 14px;border:1px solid var(--line2);border-radius:999px;transition:background .15s,border-color .15s}
+.gh:hover{background:var(--card);border-color:var(--mute)}
+@media(max-width:760px){nav .l{display:none}}
+
+/* hero */
+.hero{display:grid;grid-template-columns:1fr 1.02fr;gap:64px;align-items:center;padding:80px 0 104px}
+@media(max-width:980px){.hero{grid-template-columns:1fr;gap:56px;padding:56px 0 80px}}
+.eyebrow{display:inline-flex;align-items:center;gap:10px;font-size:13.5px;font-weight:550;color:var(--mute);margin-bottom:26px}
+.eyebrow b{font-weight:600;color:var(--accent-ink);background:var(--tint);padding:3px 9px;border-radius:999px;font-size:12.5px;letter-spacing:.02em}
+h1{font:500 clamp(46px,6.4vw,80px)/1.02 var(--serif);letter-spacing:-.025em;margin-bottom:26px;text-wrap:balance}
+h1 em{font-style:italic;color:var(--accent)}
+.lead{font-size:clamp(18px,1.9vw,20.5px);line-height:1.55;color:var(--soft);max-width:520px;margin-bottom:36px}
+
+.install{max-width:540px}
+.seg{display:inline-flex;gap:2px;padding:3px;border-radius:10px;background:var(--card);border:1px solid var(--line);margin-bottom:10px}
+.seg button{font:550 13.5px/1 var(--sans);color:var(--mute);background:none;border:0;padding:8px 13px;border-radius:7px;cursor:pointer;transition:color .15s,background .15s}
+.seg button:hover{color:var(--ink)}
+.seg button.on{background:var(--ink);color:var(--paper)}
+.cmd{display:flex;align-items:center;gap:12px;background:var(--term);color:var(--term-ink);border-radius:12px;padding:8px 8px 8px 18px;box-shadow:0 1px 0 rgba(255,255,255,.04) inset}
+.cmd .p{color:var(--accent);font-family:var(--mono);font-size:14px;user-select:none}
+.cmd code{flex:1;font-size:13.5px;white-space:nowrap;overflow-x:auto;scrollbar-width:none;padding:8px 0}
+.cmd code::-webkit-scrollbar{display:none}
+.copy{display:inline-flex;align-items:center;gap:7px;font:550 13px/1 var(--sans);color:var(--term-ink);background:#ffffff14;border:1px solid #ffffff1f;border-radius:8px;padding:9px 12px;cursor:pointer;transition:background .15s}
+.copy:hover{background:#ffffff24}
+.copy svg{width:15px;height:15px}
+.after{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:16px;font-size:14.5px;color:var(--mute)}
+.after a{color:var(--ink);text-decoration:none;font-weight:550;display:inline-flex;align-items:center;gap:6px}
+.after a:hover{color:var(--accent)}
+.after svg{width:15px;height:15px}
+
+/* hero visual */
+.visual{position:relative}
+@media(max-width:980px){.visual{max-width:620px}}
+.chat{background:var(--term);color:var(--term-ink);border-radius:16px;box-shadow:0 30px 60px -28px rgba(40,30,15,.45),0 0 0 1px var(--term-line);overflow:hidden}
+.chat .bar{display:flex;align-items:center;gap:7px;padding:13px 16px;border-bottom:1px solid var(--term-line)}
+.chat .bar i{width:11px;height:11px;border-radius:50%;background:#3a3732}
+.chat .bar span{margin-left:10px;font:12.5px var(--mono);color:var(--term-mute)}
+.msgs{padding:22px 22px 66px;font:14px/1.7 var(--mono);display:grid;gap:16px}
+.m{display:grid;grid-template-columns:62px 1fr;gap:4px}
+.m .who{color:var(--term-mute)}
+.m.c .who{color:var(--accent)}
+.m .t{color:var(--term-ink)}
+.m .t .f{color:#f2c49f}
+.m.c .t{color:#d8d2c6}
+.m .tool{display:block;margin-top:6px;font-size:12.5px;color:var(--term-mute)}
+.m .tool::before{content:"✓ ";color:#7fb88a}
+
+.doc{position:relative;margin:-46px -18px 0 auto;width:min(330px,72%);background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 24px 50px -22px rgba(40,30,15,.35);padding:18px 20px 20px;transform:rotate(1.2deg)}
+@media(max-width:640px){.doc{margin-right:-6px;width:86%}}
+.doc .h{display:flex;align-items:center;justify-content:space-between;font:600 12.5px var(--mono);color:var(--mute);margin-bottom:12px}
+.doc .h span:last-child{font:500 11.5px var(--sans);color:var(--accent-ink);background:var(--tint);padding:2px 8px;border-radius:999px}
+.doc h4{font:600 13px var(--mono);color:var(--ink);margin:10px 0 4px}
+.doc li{list-style:none;font-size:13.5px;line-height:1.5;color:var(--soft);padding-left:14px;position:relative}
+.doc li::before{content:"–";position:absolute;left:0;color:var(--mute)}
+.doc li.new{color:var(--ink);background:linear-gradient(transparent 58%,var(--tint) 58%);animation:hl 1.2s .9s both}
+@keyframes hl{from{background-size:0 100%}to{background-size:100% 100%}}
+.doc li.new{background-repeat:no-repeat}
+
+/* strip */
+.strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:26px 0}
+.strip .wrap{display:flex;align-items:center;gap:14px 30px;flex-wrap:wrap}
+.strip .k{font-size:13.5px;color:var(--mute);margin-right:6px}
+.strip .names{display:flex;flex-wrap:wrap;gap:8px 26px;font:500 16px var(--serif);color:var(--soft)}
+
+/* sections */
+section{padding:120px 0}
+@media(max-width:760px){section{padding:84px 0}}
+.kicker{font-size:13.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--accent-ink);margin-bottom:18px}
+h2{font:500 clamp(34px,4.2vw,52px)/1.08 var(--serif);letter-spacing:-.02em;max-width:760px;text-wrap:balance}
+.sub{font-size:19px;color:var(--soft);max-width:640px;margin-top:22px}
+
+/* learning */
+.learn{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin-top:64px;border-top:1px solid var(--ink)}
+@media(max-width:860px){.learn{grid-template-columns:1fr}}
+.learn > div{padding:28px 32px 6px 0}
+.learn > div + div{padding-left:32px;border-left:1px solid var(--line)}
+@media(max-width:860px){.learn > div,.learn > div + div{padding:26px 0 0;border-left:0}}
+.learn .n{font:500 15px var(--serif);font-style:italic;color:var(--accent);margin-bottom:10px}
+.learn h3{font:600 19px/1.3 var(--sans);letter-spacing:-.01em;margin-bottom:10px}
+.learn p{color:var(--mute);font-size:16px}
+.quote{margin-top:72px;display:grid;grid-template-columns:auto 1fr;gap:28px;align-items:start;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:34px 38px}
+@media(max-width:640px){.quote{grid-template-columns:1fr;padding:26px 24px}}
+.quote .tag{font:600 12.5px var(--mono);color:var(--accent-ink);background:var(--tint);padding:5px 10px;border-radius:8px;white-space:nowrap}
+.quote p{font:400 clamp(21px,2.4vw,27px)/1.4 var(--serif);letter-spacing:-.01em}
+.quote small{display:block;margin-top:12px;font:15px var(--sans);color:var(--mute)}
+
+/* features */
+.feats{display:grid;grid-template-columns:repeat(2,1fr);gap:72px 80px;margin-top:72px}
+@media(max-width:860px){.feats{grid-template-columns:1fr;gap:48px}}
+.feat .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:var(--tint);color:var(--accent-ink);margin-bottom:20px}
+.feat .ic svg{width:21px;height:21px}
+.feat h3{font:500 26px/1.2 var(--serif);letter-spacing:-.015em;margin-bottom:12px}
+.feat p{color:var(--soft);font-size:16.5px}
+.feat p + p{margin-top:10px}
+
+/* models */
+.dark{background:var(--term);color:var(--term-ink);border-radius:28px;margin:0 16px;padding:104px 0}
+@media(max-width:760px){.dark{margin:0 8px;border-radius:20px;padding:72px 0}}
+.dark .kicker{color:#f59a68}
+.dark .sub{color:#c9c2b5}
+.dark p code{background:#ffffff12;border-color:#ffffff1f;color:var(--term-ink)}
+.prov{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;margin-top:56px;background:var(--term-line);border:1px solid var(--term-line);border-radius:16px;overflow:hidden}
+@media(max-width:760px){.prov{grid-template-columns:repeat(2,1fr)}}
+.prov div{background:var(--term);padding:20px 22px;font:500 18px var(--serif);display:flex;flex-direction:column;gap:4px}
+.prov div small{font:13px var(--sans);color:var(--term-mute)}
+.prov div.hl small{color:#f59a68}
+.fall{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:36px;font:13.5px var(--mono);color:var(--term-mute)}
+.fall span{border:1px solid var(--term-line);border-radius:8px;padding:7px 11px;color:var(--term-ink)}
+.fall span.x{text-decoration:line-through;color:var(--term-mute)}
+.fall svg{width:16px;height:16px;color:var(--term-mute)}
+
+/* files */
+.files{display:grid;grid-template-columns:1fr 1.1fr;gap:72px;align-items:center}
+@media(max-width:900px){.files{grid-template-columns:1fr;gap:44px}}
+.tree{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px}
+.tree .r{display:grid;grid-template-columns:22px 128px 1fr;gap:14px;align-items:baseline;padding:13px 14px;border-radius:10px}
+.tree .r + .r{border-top:1px solid var(--line)}
+.tree .r svg{width:17px;height:17px;color:var(--mute);align-self:center}
+.tree b{font:600 14px var(--mono)}
+.tree span{font-size:15px;color:var(--mute)}
+.tree .dir{font:13px var(--mono);color:var(--mute);padding:6px 14px 10px}
+@media(max-width:520px){.tree .r{grid-template-columns:20px 1fr}.tree span{grid-column:2}}
+.checks{margin-top:30px;display:grid;gap:12px}
+.checks li{list-style:none;display:flex;gap:12px;color:var(--soft);font-size:16.5px}
+.checks svg{color:var(--accent);margin-top:4px}
+
+/* start */
+.start{border-top:1px solid var(--line)}
+.start-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:72px;margin-top:56px}
+.start-grid>*,.hero>*{min-width:0}
+@media(max-width:900px){.start-grid{grid-template-columns:1fr;gap:48px}}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.tabs button{font:550 14px/1 var(--sans);color:var(--mute);background:none;border:1px solid var(--line2);border-radius:999px;padding:9px 15px;cursor:pointer;transition:all .15s}
+.tabs button:hover{color:var(--ink);border-color:var(--mute)}
+.tabs button.on{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.note{margin-top:14px;font-size:15px;color:var(--mute);min-height:48px}
+.steps{counter-reset:s;display:grid;gap:0}
+.steps li{list-style:none;counter-increment:s;display:grid;grid-template-columns:44px 1fr;gap:6px 16px;padding:22px 0;border-top:1px solid var(--line)}
+.steps li:first-child{border-top:0;padding-top:4px}
+.steps li::before{content:counter(s);grid-row:span 2;width:32px;height:32px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font:500 16px var(--serif);color:var(--accent)}
+.steps b{font-weight:600;font-size:17px}
+.steps p{color:var(--mute);font-size:15.5px}
+
+/* footer */
+footer{padding:56px 0 64px;margin-top:40px;border-top:1px solid var(--line);font-size:15px;color:var(--mute)}
+footer .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:16px 28px}
+footer .brand{font-size:20px;color:var(--ink);margin-right:0}
+footer .sp{flex:1}
+footer a{text-decoration:none}
+footer a:hover{color:var(--ink)}
+
+/* reveal */
+.rv{opacity:0;transform:translateY(14px);transition:opacity .7s ease,transform .7s ease}
+.rv.in{opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){.rv{opacity:1;transform:none;transition:none}.doc li.new{animation:none}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="mark" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="currentColor"/><path d="M43 23a14 14 0 1 0 0 18" fill="none" stroke="var(--paper)" stroke-width="7" stroke-linecap="round"/><circle cx="45" cy="32" r="4.5" fill="var(--accent)"/></symbol>
+<symbol id="github" viewBox="0 0 24 24"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4M9 18c-4.51 2-5-2-7-2"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v15H6.5A2.5 2.5 0 0 0 4 20.5 2.5 2.5 0 0 0 6.5 23H20v-5"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+<symbol id="tool" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/></symbol>
+<symbol id="shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+<symbol id="db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
+<symbol id="key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></symbol>
+<symbol id="heart" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+</defs></svg>
+
+<nav id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><svg><use href="#mark"/></svg>chewe</a>
+    <a class="l" href="#learns">How it learns</a>
+    <a class="l" href="#features">Features</a>
+    <a class="l" href="#models">Models</a>
+    <a class="l" href="#start">Install</a>
+    <a class="gh" href="https://github.com/ngandugilbert/chewe" target="_blank" rel="noopener"><svg class="i"><use href="#github"/></svg>GitHub</a>
+  </div>
+</nav>
+
+<main id="top">
+<div class="wrap hero">
+  <div>
+    <div class="eyebrow"><b>OPEN SOURCE</b>Runs on your own machine</div>
+    <h1>The AI assistant that <em>remembers</em> you.</h1>
+    <p class="lead">Chewe is a personal assistant for your terminal, Slack and Discord. It works with any model, learns how you like things done, and keeps everything it knows in files you can read.</p>
+
+    <div class="install">
+      <div class="seg" id="seg">
+        <button data-k="win">Windows</button>
+        <button data-k="nix">macOS &amp; Linux</button>
+      </div>
+      <div class="cmd">
+        <span class="p" id="hp">&gt;</span>
+        <code id="hcmd"></code>
+        <button class="copy" data-copy="hcmd" aria-label="Copy install command"><svg><use href="#copy"/></svg><span>Copy</span></button>
+      </div>
+      <div class="after">
+        <span>Then run <code style="color:var(--ink)">chewe chat</code></span>
+        <a href="https://github.com/ngandugilbert/chewe" target="_blank" rel="noopener"><svg class="i"><use href="#github"/></svg>Source</a>
+        <a href="https://github.com/ngandugilbert/chewe/blob/main/IMPLEMENTATION.md" target="_blank" rel="noopener"><svg class="i"><use href="#book"/></svg>Docs</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="visual" aria-label="A conversation with Chewe, and the profile it keeps">
+    <div class="chat">
+      <div class="bar"><i></i><i></i><i></i><span>chewe chat</span></div>
+      <div class="msgs">
+        <div class="m"><span class="who">you</span><span class="t">draft the invoice for Mwila, same as November</span></div>
+        <div class="m c"><span class="who">chewe</span><span class="t">Done: <span class="f">invoices/mwila-december.md</span>, $1,840 for 23 hours. Want me to remind you to send it?<span class="tool">write_file invoices/mwila-december.md</span></span></div>
+        <div class="m"><span class="who">you</span><span class="t">yes, Friday. and bill her in kwacha from now on</span></div>
+        <div class="m c"><span class="who">chewe</span><span class="t">Switched it to ZMW. I'll remind you Friday at 9:00, and I'll use each client's own currency from now on.</span></div>
+      </div>
+    </div>
+    <div class="doc">
+      <div class="h"><span>USER.md</span><span>updated just now</span></div>
+      <h4>## Work</h4>
+      <ul>
+        <li>Freelance designer, invoices on the 1st</li>
+        <li>Clients: Mwila (monthly retainer), Tembo &amp; Co</li>
+      </ul>
+      <h4>## Preferences</h4>
+      <ul>
+        <li>Reminders in the morning, not at night</li>
+        <li class="new">Bill clients in their own currency</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="strip">
+  <div class="wrap">
+    <span class="k">Talk to it in</span>
+    <div class="names"><span>Your terminal</span><span>Slack</span><span>Discord</span></div>
+    <span class="sp" style="flex:1"></span>
+    <span class="k">Think with</span>
+    <div class="names"><span>Claude</span><span>GPT</span><span>Gemini</span><span>Llama</span><span>+ any local model</span></div>
+  </div>
+</div>
+
+<section id="learns">
+  <div class="wrap">
+    <p class="kicker rv">How it learns</p>
+    <h2 class="rv">Most AI chats start from zero. Chewe picks up where you left off.</h2>
+    <p class="sub rv">You don't fill in a profile or write prompts about yourself. You just talk, and it pays attention.</p>
+
+    <div class="learn rv">
+      <div>
+        <p class="n">One</p>
+        <h3>You talk as usual</h3>
+        <p>Ask for things, correct it, react with 👍 or 👎. Nothing to set up or remember to save.</p>
+      </div>
+      <div>
+        <p class="n">Two</p>
+        <h3>It reviews the chat afterwards</h3>
+        <p>When a conversation goes quiet, Chewe looks back over it for your preferences, the people and projects you mention, and every correction you made.</p>
+      </div>
+      <div>
+        <p class="n">Three</p>
+        <h3>It writes down what it learned</h3>
+        <p>Essentials go in <code>USER.md</code>, a short profile you can open and edit. Details go into a searchable memory. Once a day it tidies up, and newer facts replace old ones.</p>
+      </div>
+    </div>
+
+    <div class="quote rv">
+      <span class="tag">lesson</span>
+      <div>
+        <p>“When drafting invoices, use the client’s own currency.”</p>
+        <small>A correction becomes a lesson, so you only have to say it once. Type <code>/profile</code> in any chat to see everything it knows.</small>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features" style="padding-top:0">
+  <div class="wrap">
+    <p class="kicker rv">What it does</p>
+    <h2 class="rv">An assistant that gets things done, and asks before anything risky.</h2>
+    <div class="feats">
+      <div class="feat rv">
+        <div class="ic"><svg class="i"><use href="#chat"/></svg></div>
+        <h3>One assistant, everywhere you chat</h3>
+        <p>The terminal app streams replies, takes dragged-in files and pasted screenshots, and lets you keep typing while it works. Connect Slack or Discord with <code>/connect</code> and the same assistant answers there, with the same memory.</p>
+        <p>Strangers who message it get a pairing code and stay out until you approve them.</p>
+      </div>
+      <div class="feat rv">
+        <div class="ic"><svg class="i"><use href="#clock"/></svg></div>
+        <h3>Conversations that never run out of room</h3>
+        <p>One conversation can run for weeks. Like a person taking notes, Chewe keeps dated notes on the earlier parts, with decisions, deadlines and promises marked critical, and keeps your recent messages word for word.</p>
+      </div>
+      <div class="feat rv">
+        <div class="ic"><svg class="i"><use href="#tool"/></svg></div>
+        <h3>It does the work, not just the talking</h3>
+        <p>It reads and writes files in its workspace, fetches web pages, runs commands and dev servers if you let it, schedules tasks, and checks in when something needs you.</p>
+        <p>It reads open-format skills and loads plugins made for Claude Code, Codex, Cursor and OpenClaw, MCP servers included.</p>
+      </div>
+      <div class="feat rv">
+        <div class="ic"><svg class="i"><use href="#shield"/></svg></div>
+        <h3>Careful with what matters</h3>
+        <p>Risky steps, such as deleting data, sending messages for you or running downloaded code, are checked against what <em>you</em> asked for, not against text it read on a web page. Commands it runs never see your API keys.</p>
+        <p>You pick how much freedom it has, from read-only to full trust.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="dark" id="models">
+  <div class="wrap">
+    <p class="kicker rv">Models</p>
+    <h2 class="rv">Bring any model. Switch whenever you like.</h2>
+    <p class="sub rv">Pick a provider on first run and Chewe lists its live models. Change with <code>/model</code>. If a provider is down or rate-limited, Chewe retries, then moves on to the next one by itself.</p>
+    <div class="prov rv">
+      <div>Anthropic<small>Claude</small></div>
+      <div>OpenAI<small>GPT</small></div>
+      <div>Google<small>Gemini</small></div>
+      <div class="hl">GitHub Copilot<small>use your subscription</small></div>
+      <div>OpenRouter<small>hundreds of models</small></div>
+      <div>Groq<small>fast inference</small></div>
+      <div>Mistral<small>Mistral, Codestral</small></div>
+      <div>DeepSeek<small>DeepSeek</small></div>
+      <div>Together<small>open models</small></div>
+      <div>NVIDIA<small>NIM</small></div>
+      <div>GitHub Models<small>free tier</small></div>
+      <div class="hl">Ollama · LM Studio<small>local, offline</small></div>
+    </div>
+    <div class="fall rv" aria-label="Fallback example">
+      <span class="x">anthropic · overloaded</span><svg class="i"><use href="#arrow"/></svg><span>openrouter · answered</span>
+    </div>
+  </div>
+</section>
+
+<section id="yours">
+  <div class="wrap files">
+    <div>
+      <p class="kicker rv">Your data</p>
+      <h2 class="rv">No cloud of its own. Just files on your machine.</h2>
+      <ul class="checks rv">
+        <li><svg class="i"><use href="#check"/></svg>Everything it knows is a file you can open, back up, move or delete.</li>
+        <li><svg class="i"><use href="#check"/></svg>Conversations go only to the model provider you pick and the channels you connect.</li>
+        <li><svg class="i"><use href="#check"/></svg>One binary. No database server to run, no account to create.</li>
+      </ul>
+    </div>
+    <div class="tree rv">
+      <div class="dir">~/.chewe/</div>
+      <div class="r"><svg class="i"><use href="#user"/></svg><b>USER.md</b><span>what it knows about you</span></div>
+      <div class="r"><svg class="i"><use href="#file"/></svg><b>SOUL.md</b><span>its persona: how it talks and behaves</span></div>
+      <div class="r"><svg class="i"><use href="#heart"/></svg><b>HEARTBEAT.md</b><span>what to check on when it checks in</span></div>
+      <div class="r"><svg class="i"><use href="#db"/></svg><b>chewe.db</b><span>conversations and memories, in SQLite</span></div>
+      <div class="r"><svg class="i"><use href="#gear"/></svg><b>chewe.yaml</b><span>your settings</span></div>
+      <div class="r"><svg class="i"><use href="#key"/></svg><b>.env</b><span>API keys, kept out of the config</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="start" id="start">
+  <div class="wrap">
+    <p class="kicker rv">Get started</p>
+    <h2 class="rv">Running in about a minute.</h2>
+    <div class="start-grid">
+      <div class="rv">
+        <div class="tabs" id="tabs">
+          <button data-k="win">Windows</button>
+          <button data-k="nix">macOS &amp; Linux</button>
+          <button data-k="svc">Linux server</button>
+          <button data-k="docker">Docker</button>
+        </div>
+        <div class="cmd">
+          <span class="p" id="sp">&gt;</span>
+          <code id="scmd"></code>
+          <button class="copy" data-copy="scmd" aria-label="Copy command"><svg><use href="#copy"/></svg><span>Copy</span></button>
+        </div>
+        <p class="note" id="snote"></p>
+      </div>
+      <ol class="steps rv">
+        <li><b>Install</b><p>Paste the line for your system. It downloads the latest release, checks it against the published checksum, and adds <code>chewe</code> to your PATH.</p></li>
+        <li><b>Start a chat</b><p>Run <code>chewe chat</code>. The first run asks you to connect a provider, then lets you pick a model.</p></li>
+        <li><b>Make it yours</b><p><code>/connect</code> links Slack or Discord, <code>/profile</code> shows what it knows, and <code>/skills</code> teaches it new tricks.</p></li>
+        <li><b>Stay current</b><p><code>chewe update</code> installs new versions. Chewe tells you in the chat when one is out.</p></li>
+      </ol>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top"><svg><use href="#mark"/></svg>chewe</a>
+    <span>Open source, on GitHub.</span>
+    <span class="sp"></span>
+    <a href="https://github.com/ngandugilbert/chewe" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/ngandugilbert/chewe/releases" target="_blank" rel="noopener">Releases</a>
+    <a href="https://github.com/ngandugilbert/chewe/blob/main/IMPLEMENTATION.md" target="_blank" rel="noopener">Docs</a>
+  </div>
+</footer>
+
+<script>
+const raw='https://raw.githubusercontent.com/ngandugilbert/chewe/main/';
+const cmds={
+  win:{p:'>',c:`irm ${raw}install.ps1 | iex`,n:'In PowerShell. Installs to your user folder; no admin needed.'},
+  nix:{p:'$',c:`curl -fsSL ${raw}install.sh | sh`,n:'Installs to ~/.local/bin and adds it to your PATH. Add -s -- --version v0.1.0 to pick a release.'},
+  svc:{p:'$',c:`curl -fsSL ${raw}install.sh | sh -s -- --service`,n:'Also creates a chewe system user and a systemd service that keeps Slack and Discord online, then prints the two commands to finish.'},
+  docker:{p:'$',c:'docker run -d --restart unless-stopped -v chewe-data:/data ghcr.io/ngandugilbert/chewe',n:'Reads /data/chewe.yaml and runs chewe serve. Set it up first with docker run -it … chat.'}
+};
+const $=id=>document.getElementById(id);
+function bind(group,cmd,prompt,note){
+  const btns=[...$(group).querySelectorAll('button')];
+  const set=k=>{const d=cmds[k];$(cmd).textContent=d.c;$(prompt).textContent=d.p;if(note)$(note).textContent=d.n;btns.forEach(b=>b.classList.toggle('on',b.dataset.k===k))};
+  btns.forEach(b=>b.addEventListener('click',()=>set(b.dataset.k)));
+  return set;
+}
+const os=/Win/i.test(navigator.userAgentData?.platform||navigator.platform)?'win':'nix';
+bind('seg','hcmd','hp')(os);
+bind('tabs','scmd','sp','snote')(os);
+
+document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{
+  try{await navigator.clipboard.writeText($(b.dataset.copy).textContent)}catch{return}
+  const u=b.querySelector('use'),s=b.querySelector('span');
+  u.setAttribute('href','#check');s.textContent='Copied';
+  setTimeout(()=>{u.setAttribute('href','#copy');s.textContent='Copy'},1600);
+}));
+
+const nav=$('nav');
+addEventListener('scroll',()=>nav.classList.toggle('stuck',scrollY>8),{passive:true});
+
+if('IntersectionObserver' in window){
+  const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{rootMargin:'0px 0px -8% 0px'});
+  document.querySelectorAll('.rv').forEach(el=>io.observe(el));
+}else document.querySelectorAll('.rv').forEach(el=>el.classList.add('in'));
+</script>
+</body>
+</html>

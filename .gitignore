@@ -8,3 +8,4 @@ chewe.yaml
 *.db-wal
 *.db-shm
 /graft/
+*.exe~

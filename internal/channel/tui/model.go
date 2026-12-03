@@ -663,7 +663,7 @@ func (m *model) refresh() {
 	}
 	follow := m.vp.AtBottom()
 	var b strings.Builder
-	b.WriteString(renderBanner(m.info, m.modelLabel(), m.width))
+	b.WriteString(renderBanner(m.info, m.width))
 	// Within one agent turn (text, tools, more text) the name label is shown
 	// once, and consecutive tool lines sit together.
 	inTurn := func(i int) bool {

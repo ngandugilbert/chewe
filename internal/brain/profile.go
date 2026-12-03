@@ -3,6 +3,7 @@ package brain
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -145,9 +146,8 @@ func (w *Workspace) writeWithBackup(name, content string) error {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		stamp := time.Now().Format("20060102-150405.000")
 		// name is one of the four identity files (checked above).
-		if err := os.WriteFile(filepath.Join(dir, strings.TrimSuffix(name, ".md")+"-"+stamp+".md"), old, 0o600); err != nil { // #nosec G703 G306 -- fixed file name
+		if err := saveVersion(dir, strings.TrimSuffix(name, ".md"), old); err != nil {
 			return err
 		}
 		pruneHistory(dir, strings.TrimSuffix(name, ".md")+"-", 20)
@@ -157,6 +157,29 @@ func (w *Workspace) writeWithBackup(name, content string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// saveVersion stores data as dir/<base>-<time>-<n>.md. Several edits can
+// land in the same millisecond, so n counts up until the name is free:
+// a backup never overwrites another, and names still sort by age.
+func saveVersion(dir, base string, data []byte) error {
+	stamp := time.Now().Format("20060102-150405.000")
+	for n := 0; n < 1000; n++ {
+		path := filepath.Join(dir, fmt.Sprintf("%s-%s-%03d.md", base, stamp, n))
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- fixed file name
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
+	}
+	return fmt.Errorf("too many versions of %s saved at %s", base, stamp)
 }
 
 func pruneHistory(dir, prefix string, keep int) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -226,4 +227,23 @@ func manyLines(n int) string {
 		fmt.Fprintf(&b, "- detail number %d\n", i)
 	}
 	return b.String()
+}
+
+func TestSaveVersionNeverOverwrites(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 25 { // far faster than one per millisecond
+		if err := saveVersion(dir, "USER", []byte{byte('a' + i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "USER-*.md"))
+	if len(files) != 25 {
+		t.Fatalf("want 25 versions, got %d", len(files))
+	}
+	sort.Strings(files)
+	for i, f := range files { // names sort in the order they were saved
+		if b, _ := os.ReadFile(f); len(b) != 1 || b[0] != byte('a'+i) {
+			t.Fatalf("%s holds %q, want %q", f, b, string(rune('a'+i)))
+		}
+	}
 }

@@ -276,7 +276,7 @@ var banner = []string{
 // renderBanner draws the banner with a horizontal gradient in the theme's
 // accents, plus a tagline and session facts. Narrow terminals get a compact
 // wordmark.
-func renderBanner(info Info, model string, width int) string {
+func renderBanner(info Info, width int) string {
 	var b strings.Builder
 	bannerWidth := lipgloss.Width(banner[0])
 	if width >= bannerWidth+4 {

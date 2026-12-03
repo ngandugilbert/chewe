@@ -406,12 +406,20 @@ at it, and run it under a supervisor that restarts it:
   `/var/lib/chewe`, and installs and enables `deploy/chewe.service`, a
   hardened unit (read-only system, writes only to `/var/lib/chewe`). You then
   set it up once with `sudo -u chewe -H chewe -config /var/lib/chewe/chewe.yaml chat`
-  and `sudo systemctl start chewe`. Running the installer again updates the
-  binary and restarts the service. The unit file also lists the manual steps.
+  and `sudo systemctl start chewe`. `sudo chewe update` (or running the
+  installer again) updates the binary and restarts the service. The unit file also lists the manual steps.
 - **Docker**: `docker run -d --restart unless-stopped -v chewe-data:/data
   ghcr.io/<owner>/chewe` reads `/data/chewe.yaml`; set `data_dir: /data`.
 - **Binaries** for Linux, macOS and Windows (amd64, arm64) are attached to
   each GitHub release, built by `.goreleaser.yaml` when a `v*` tag is pushed.
+- **Updates**: `chewe update` downloads the newest release for this machine,
+  checks it against the release's `checksums.txt` and replaces the binary
+  (`chewe update v0.1.0` installs a particular version; `-check` only looks).
+  Stable builds are offered stable releases; pre-release builds are offered
+  pre-releases too. Chewe also reads the releases feed once a day and says
+  when a new version is out: in the chat, with `chewe version`, and in the
+  `chewe serve` log. `update_check: false` or `CHEWE_NO_UPDATE_CHECK=1`
+  turns that off.
 
 For monitoring, set `health_addr: 127.0.0.1:8080`: `GET /healthz` returns the
 version, uptime and each channel's state, with status 200 when all are

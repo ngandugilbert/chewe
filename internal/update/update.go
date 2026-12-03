@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -174,78 +173,39 @@ func (c *Checker) fetch(ctx context.Context, track string) (*Release, error) {
 	return best, nil
 }
 
-// Command is what to run to install rel over this copy of Chewe.
-func Command(rel Release) string {
-	exeDir := ""
-	if exe, err := os.Executable(); err == nil {
-		if real, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = real
-		}
-		exeDir = filepath.Dir(exe)
+// Command is what the owner runs to update: `chewe update`, with sudo when
+// this user can't replace the binary (a system-wide install, the service).
+func Command() string {
+	if runtime.GOOS == "windows" {
+		return "chewe update"
 	}
-	home, _ := os.UserHomeDir()
-	_, err := os.Stat("/etc/systemd/system/chewe.service")
-	service := runtime.GOOS == "linux" && err == nil && exeDir == "/usr/local/bin"
-	return command(runtime.GOOS, exeDir, home, os.Getenv("LOCALAPPDATA"), service, rel)
-}
-
-const rawBase = "https://raw.githubusercontent.com/" + Repo + "/main/"
-
-// command builds the install command. It names the version when rel is a
-// pre-release (the installer picks the newest stable one otherwise), and the
-// folder when this copy isn't where the installer puts it by default.
-func command(goos, exeDir, home, localAppData string, service bool, rel Release) string {
-	pin := ""
-	if v, ok := parse(rel.Version); ok && v.pre != "" {
-		pin = rel.Version
+	exe, err := os.Executable()
+	if err != nil {
+		return "chewe update"
 	}
-	if goos == "windows" {
-		var env []string
-		if pin != "" {
-			env = append(env, "$env:CHEWE_VERSION='"+pin+"'")
-		}
-		def := strings.TrimRight(localAppData, `\`) + `\Programs\chewe`
-		if exeDir != "" && localAppData != "" && !strings.EqualFold(strings.TrimRight(exeDir, `\`), def) {
-			env = append(env, "$env:CHEWE_INSTALL_DIR='"+exeDir+"'")
-		}
-		env = append(env, "irm "+rawBase+"install.ps1 | iex")
-		return strings.Join(env, "; ")
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
 	}
-	var args []string
-	if service {
-		args = append(args, "--service")
-	} else if exeDir != "" && path.Clean(exeDir) != path.Join(home, ".local", "bin") {
-		// Not the installer's default (~/.local/bin): name the folder. For
-		// /usr/local/bin and other system folders the installer uses sudo.
-		args = append(args, "--dir", shellQuote(exeDir))
+	if f, err := os.CreateTemp(filepath.Dir(exe), ".chewe-update-*"); err == nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "chewe update"
 	}
-	if pin != "" {
-		args = append(args, "--version", pin)
-	}
-	cmd := "curl -fsSL " + rawBase + "install.sh | sh"
-	if len(args) > 0 {
-		cmd += " -s -- " + strings.Join(args, " ")
-	}
-	return cmd
-}
-
-func shellQuote(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-~+", r))
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return "sudo chewe update"
 }
 
 // Notice is the message shown to the owner about rel.
 func Notice(current string, rel Release) string {
+	return notice(current, rel, Command())
+}
+
+func notice(current string, rel Release, cmd string) string {
 	cur := current
 	if !strings.HasPrefix(cur, "v") {
 		cur = "v" + cur
 	}
 	return fmt.Sprintf("Chewe %s is available (you have %s). To update, run this in a terminal:\n\n    %s\n\nWhat's new: %s",
-		rel.Version, cur, Command(rel), rel.URL)
+		rel.Version, cur, cmd, rel.URL)
 }
 
 // --- versions ---------------------------------------------------------------

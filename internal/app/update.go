@@ -44,7 +44,7 @@ func logUpdates(ctx context.Context, check func(context.Context, bool) (tui.Upda
 			log.Debug("update check failed", "err", err)
 		case st.Available:
 			log.Info("a new version of chewe is available", "current", st.Current, "latest", st.Latest,
-				"update", update.Command(update.Release{Version: st.Latest}))
+				"update", update.Command())
 		}
 		select {
 		case <-ctx.Done():

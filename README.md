@@ -92,8 +92,9 @@ and a systemd service, then tells you the two commands to finish):
 curl -fsSL https://raw.githubusercontent.com/ngandugilbert/chewe/main/install.sh | sh -s -- --service
 ```
 
-Run the same line again to update; a running service restarts on the new
-version. Add `--version v0.1.0` (or set `CHEWE_VERSION` on Windows) for a
+To update later, run `chewe update` (`sudo chewe update` for the service,
+which then restarts on the new version), or run the same install line again.
+Chewe tells you in the chat when a new version is out. Add `--version v0.1.0` (or set `CHEWE_VERSION` on Windows) for a
 particular release. You can also download a build from the
 [releases page](https://github.com/ngandugilbert/chewe/releases), or build
 from source with [Go](https://go.dev/dl/):

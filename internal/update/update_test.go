@@ -145,38 +145,9 @@ func TestCheckReportsAPIErrors(t *testing.T) {
 	}
 }
 
-func TestCommand(t *testing.T) {
-	stable, pre := Release{Version: "v0.2.0"}, Release{Version: "v0.2.0-rc.1"}
-	const sh = "curl -fsSL https://raw.githubusercontent.com/ngandugilbert/chewe/main/install.sh | sh"
-	const ps = "irm https://raw.githubusercontent.com/ngandugilbert/chewe/main/install.ps1 | iex"
-	lad := `C:\Users\me\AppData\Local`
-	for _, c := range []struct {
-		name, goos, dir string
-		service         bool
-		rel             Release
-		want            string
-	}{
-		{"linux default", "linux", "/home/me/.local/bin", false, stable, sh},
-		{"mac default", "darwin", "/home/me/.local/bin", false, stable, sh},
-		{"linux service", "linux", "/usr/local/bin", true, stable, sh + " -s -- --service"},
-		{"system install", "linux", "/usr/local/bin", false, stable, sh + " -s -- --dir /usr/local/bin"},
-		{"own folder", "linux", "/opt/my tools", false, stable, sh + " -s -- --dir '/opt/my tools'"},
-		{"pre-release pinned", "linux", "/home/me/.local/bin", false, pre, sh + " -s -- --version v0.2.0-rc.1"},
-		{"service pre-release", "linux", "/usr/local/bin", true, pre, sh + " -s -- --service --version v0.2.0-rc.1"},
-		{"windows default", "windows", lad + `\Programs\chewe`, false, stable, ps},
-		{"windows pre-release", "windows", lad + `\Programs\chewe`, false, pre, "$env:CHEWE_VERSION='v0.2.0-rc.1'; " + ps},
-		{"windows own folder", "windows", `D:\tools`, false, stable, `$env:CHEWE_INSTALL_DIR='D:\tools'; ` + ps},
-	} {
-		home := "/home/me"
-		if got := command(c.goos, c.dir, home, lad, c.service, c.rel); got != c.want {
-			t.Errorf("%s:\n got  %s\n want %s", c.name, got, c.want)
-		}
-	}
-}
-
 func TestNotice(t *testing.T) {
-	n := Notice("0.1.0-rc.1", Release{Version: "v0.1.0", URL: "https://github.com/x/releases/tag/v0.1.0"})
-	for _, want := range []string{"Chewe v0.1.0 is available", "you have v0.1.0-rc.1", "install.", "https://github.com/x/releases/tag/v0.1.0"} {
+	n := notice("0.1.0-rc.1", Release{Version: "v0.1.0", URL: "https://github.com/x/releases/tag/v0.1.0"}, "sudo chewe update")
+	for _, want := range []string{"Chewe v0.1.0 is available", "you have v0.1.0-rc.1", "    sudo chewe update\n", "https://github.com/x/releases/tag/v0.1.0"} {
 		if !strings.Contains(n, want) {
 			t.Errorf("notice lacks %q:\n%s", want, n)
 		}

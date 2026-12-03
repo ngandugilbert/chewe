@@ -54,6 +54,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("chewe", flag.ContinueOnError)
 	cfgPath := fs.String("config", config.DefaultPath(), "config file")
 	tty := fs.Bool("tty", false, "serve: also attach the terminal channel")
+	checkOnly := fs.Bool("check", false, "update: only check, don't install")
 	fs.Usage = usage
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -79,6 +80,8 @@ func run(args []string) error {
 		fmt.Println("chewe", version)
 		printUpdate(*cfgPath)
 		return nil
+	case "update":
+		return runUpdate(*checkOnly, rest)
 	case "init":
 		return initConfig(*cfgPath)
 	}
@@ -269,6 +272,61 @@ func printUpdate(cfgPath string) {
 	}
 }
 
+// runUpdate checks for a newer release and installs it over this binary.
+func runUpdate(checkOnly bool, args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	var target update.Release
+	switch {
+	case len(args) > 1:
+		return errors.New("usage: chewe update [-check] [VERSION]")
+	case len(args) == 1: // a specific version, e.g. to go back to one
+		tag := args[0]
+		if !strings.HasPrefix(tag, "v") {
+			tag = "v" + tag
+		}
+		target = update.Release{Version: tag}
+	default:
+		if !update.Checkable(version) {
+			return fmt.Errorf("this is a development build (%s): name the version to install, e.g. chewe update v0.1.0", version)
+		}
+		fmt.Println("Checking for a newer version…")
+		latest, err := update.NewChecker(version).Latest(ctx, true)
+		if err != nil {
+			return err
+		}
+		if latest == nil || !update.Newer(latest.Version, version) {
+			fmt.Printf("You're up to date: chewe %s is the latest release.\n", version)
+			return nil
+		}
+		target = *latest
+		fmt.Printf("Chewe %s is available (you have %s).\n", latest.Version, version)
+		if latest.URL != "" {
+			fmt.Println("What's new:", latest.URL)
+		}
+	}
+	if checkOnly {
+		fmt.Println("Run chewe update to install it.")
+		return nil
+	}
+	in := &update.Installer{Log: func(f string, a ...any) { fmt.Printf("==> "+f+"\n", a...) }}
+	exe, err := in.Install(ctx, target.Version)
+	if errors.Is(err, update.ErrNeedsRoot) {
+		return fmt.Errorf("%w: run it as root (sudo chewe update)", err)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("==> Installed chewe %s at %s\n", strings.TrimPrefix(target.Version, "v"), exe)
+	if restarted, err := update.RestartService(exe); err != nil {
+		fmt.Fprintln(os.Stderr, "warning:", err)
+	} else if restarted {
+		fmt.Println("==> Restarted the chewe service")
+	}
+	fmt.Println("Restart any chewe that is already running (chat or serve) to use the new version.")
+	return nil
+}
+
 func dbPath(cfg *config.Config) string { return cfg.DataDir + string(os.PathSeparator) + "chewe.db" }
 
 func newLogger(level, format string, w io.Writer) *slog.Logger {
@@ -295,6 +353,9 @@ Commands:
   pair approve CODE  let someone talk to your assistant
   memories [query]   list or search what the assistant has learned
   learn              run a learning pass over recent conversations now
+  update [-check] [VERSION]
+                     install the newest release (or VERSION, e.g. v0.2.0);
+                     -check only says whether there is one
   version            print the version
 `)
 }

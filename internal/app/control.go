@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/chewe-ai/chewe/internal/channel/tui"
 	"github.com/chewe-ai/chewe/internal/config"
 	"github.com/chewe-ai/chewe/internal/gateway"
+	"github.com/chewe-ai/chewe/internal/oauth"
 
 	"github.com/chewe-ai/chewe/internal/llm"
 )
@@ -30,6 +32,8 @@ type control struct {
 
 	mu     sync.Mutex
 	models map[string]cachedModels
+	ext    []tui.ExtensionCommand // skill and plugin commands, as of extAt
+	extAt  time.Time
 }
 
 type cachedModels struct {
@@ -110,6 +114,27 @@ func (c *control) SetTheme(id string) error {
 	return nil
 }
 
+// ExtensionCommands lists skill and plugin commands for the palette. It is
+// asked on every keystroke while a /command is typed, so the list (which
+// means reading skill folders) is kept for a few seconds.
+func (c *control) ExtensionCommands() []tui.ExtensionCommand {
+	if c.a.Plugins == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.extAt) < 5*time.Second {
+		return c.ext
+	}
+	var list []tui.ExtensionCommand // a new slice: callers may still hold the old one
+	for _, e := range c.a.Plugins.Invocables() {
+		list = append(list, tui.ExtensionCommand{Name: e.Name, Args: e.Args, Desc: e.Desc})
+	}
+	c.ext = list
+	c.extAt = time.Now()
+	return c.ext
+}
+
 // ---- providers ----
 
 func (c *control) Providers() []tui.ProviderInfo {
@@ -122,6 +147,9 @@ func (c *control) Providers() []tui.ProviderInfo {
 		out = append(out, tui.ProviderInfo{
 			ID: p.ID, Name: p.Name, Description: p.Description, KeyURL: p.KeyURL, BaseURL: p.BaseURL,
 			NeedsKey: p.EnvVar != "" || p.Custom, Custom: p.Custom, Connected: connected[p.ID],
+			BrowserLogin: hasBrowserLogin(p.ID) && c.a.Auth != nil,
+			GitHubLogin:  p.Type == "copilot",
+			DeviceReady:  p.Type == "copilot" && oauth.GitHubClient(c.a.Config.Providers[p.ID].ClientID) != "",
 		})
 		delete(connected, p.ID)
 	}
@@ -528,4 +556,97 @@ func probeModel(models []llm.ModelInfo) string {
 		}
 	}
 	return models[0].ID
+}
+
+func hasBrowserLogin(id string) bool { _, ok := oauth.ProviderLogins[id]; return ok }
+
+// StartBrowserLogin begins a provider's browser sign-in; the key it yields
+// is checked and saved like a pasted one.
+func (c *control) StartBrowserLogin(_ context.Context, id string) (tui.BrowserLogin, error) {
+	pl, ok := oauth.ProviderLogins[id]
+	if !ok || c.a.Auth == nil {
+		return tui.BrowserLogin{}, fmt.Errorf("%s has no browser sign-in; paste an API key instead", id)
+	}
+	var res tui.LoginResult
+	p, err := pl.Start(c.a.Auth, func(ctx context.Context, key string) error {
+		r, err := c.Login(ctx, tui.LoginRequest{Preset: id, APIKey: key})
+		res = r
+		return err
+	})
+	if err != nil {
+		return tui.BrowserLogin{}, err
+	}
+	return tui.BrowserLogin{URL: p.URL, Listening: p.Listening, Wait: func(ctx context.Context) (tui.LoginResult, error) {
+		if err := p.Wait(ctx); err != nil {
+			return tui.LoginResult{}, err
+		}
+		return res, nil
+	}}, nil
+}
+
+// CompleteSignIn finishes a waiting sign-in from a pasted address.
+func (c *control) CompleteSignIn(ctx context.Context, pasted string) error {
+	if c.a.Auth == nil {
+		return errors.New("no sign-in is waiting")
+	}
+	_, err := c.a.Auth.Complete(ctx, pasted)
+	return err
+}
+
+// StartGitHubLogin connects GitHub Copilot: through GitHub's device
+// sign-in, the GitHub CLI's login, or a pasted token. Each checks the
+// account's Copilot access and finds its Copilot API before saving.
+func (c *control) StartGitHubLogin(ctx context.Context, req tui.GitHubLoginRequest) (tui.GitHubLogin, error) {
+	domain := oauth.NormalizeGitHubDomain(req.Domain)
+	connect := func(ctx context.Context, token string) (tui.LoginResult, error) {
+		acc, err := oauth.CheckCopilot(ctx, token, domain)
+		if err != nil {
+			return tui.LoginResult{}, err
+		}
+		endpoint := cmp.Or(acc.Endpoint, oauth.CopilotEndpoint(domain))
+		return c.Login(ctx, tui.LoginRequest{Preset: req.Provider, APIKey: token, BaseURL: endpoint})
+	}
+	switch req.Method {
+	case "gh":
+		return tui.GitHubLogin{Wait: func(ctx context.Context) (tui.LoginResult, error) {
+			token, err := oauth.GitHubCLIToken(ctx, domain)
+			if err != nil {
+				return tui.LoginResult{}, err
+			}
+			return connect(ctx, token)
+		}}, nil
+	case "token":
+		token := strings.TrimSpace(req.Token)
+		if token == "" {
+			return tui.GitHubLogin{}, errors.New("a token is required")
+		}
+		return tui.GitHubLogin{Wait: func(ctx context.Context) (tui.LoginResult, error) { return connect(ctx, token) }}, nil
+	}
+	clientID := strings.TrimSpace(req.ClientID)
+	if clientID == "" {
+		clientID = oauth.GitHubClient(c.a.Config.Providers[req.Provider].ClientID)
+	}
+	dev, err := oauth.StartGitHubDevice(ctx, clientID, domain)
+	if err != nil {
+		return tui.GitHubLogin{}, err
+	}
+	if c.a.Auth != nil && c.a.Auth.OpenBrowser != nil {
+		_ = c.a.Auth.OpenBrowser(dev.URL)
+	}
+	return tui.GitHubLogin{Code: dev.Code, URL: dev.URL, Wait: func(ctx context.Context) (tui.LoginResult, error) {
+		token, err := dev.Wait(ctx)
+		if err != nil {
+			return tui.LoginResult{}, err
+		}
+		res, err := connect(ctx, token)
+		if err == nil && strings.TrimSpace(req.ClientID) != "" {
+			// Remember the app for the next sign-in.
+			if err := c.editor.Set("providers."+req.Provider+".client_id", clientID); err == nil {
+				pc := c.a.Config.Providers[req.Provider]
+				pc.ClientID = clientID
+				c.a.Config.Providers[req.Provider] = pc
+			}
+		}
+		return res, err
+	}}, nil
 }

@@ -12,7 +12,7 @@ chewe chat
 That's all. On first run `chewe chat` creates `~/.chewe/chewe.yaml` (or uses
 `./chewe.yaml` if present) and walks you through setup:
 
-1. **Pick a provider**: Anthropic, NVIDIA, OpenAI, OpenRouter, Gemini, Groq,
+1. **Pick a provider**: Anthropic, GitHub Copilot, NVIDIA, OpenAI, OpenRouter, GitHub Models, Gemini, Groq,
    Mistral, DeepSeek, Together, Ollama, LM Studio, or any OpenAI-compatible
    server. Paste a key; it is verified, then stored in `.env` next to the
    config (the config only references `${NAME}`).
@@ -34,7 +34,8 @@ Four layers, each depending only on the one below it:
       │          gateway: access, sessions,        internal/gateway
       │          commands, scheduler, heartbeat
  AI layer        persona, memory, recall,          internal/brain
-      │          skills, continuous learning
+      │          skills, plugins, MCP tools,       internal/skills, internal/plugins,
+      │          continuous learning               internal/mcp
  harness layer   agent loop, tools, policy,        internal/harness, internal/tools
       │          compaction, lanes, transcripts    internal/store
  provider layer  neutral types, router             internal/llm
@@ -194,6 +195,163 @@ the input box, and rendered markdown (headings, links, code). Themes that
 repaint the background restore your terminal's colours when you quit. Every
 theme is tested for readable contrast.
 
+## Skills and plugins
+
+**Skills** are folders with a `SKILL.md`: front matter with a `name` and a
+`description` saying when to use it, then the instructions, optionally with
+`scripts/`, `references/` and `assets/`. This is the open
+[Agent Skills](https://agentskills.io) format, so skills written for other
+agents work unchanged. The assistant sees each skill's name and description,
+loads one with its `skill_load` tool when a task matches, and reads the
+skill's other files only when the instructions point to them. You can also run
+a skill yourself as `/<name> [request]`.
+
+Skills are found in, highest precedence first:
+
+| Where | |
+|---|---|
+| `workspace/skills/` | yours: the ones you install, write, or the assistant learns |
+| `~/.agents/skills/` | shared with other agents (`skills.shared: false` turns it off) |
+| `skills.dirs` in the config | any extra folders |
+| plugins | `/<plugin>:<skill>` |
+
+A skill whose requirements aren't met here (`os`, or OpenClaw's
+`metadata.openclaw.requires` with `bins`, `anyBins` and `env`) is listed but
+not offered. `disable-model-invocation: true` makes a skill run only when
+you type it; `user-invocable: false` hides it from the slash commands.
+
+| Command | |
+|---|---|
+| `/skills` | list skills and their status |
+| `/skills show <name>` | what it does, where it is, its files |
+| `/skills install <source>` | copy skills from a folder, `owner/repo[/folder]` or a git URL into your workspace |
+| `/skills remove <name>` | delete one of your workspace skills (a copy goes to `.history/skills/`) |
+| `/skills enable\|disable <name>` | turn any skill on or off |
+
+**Plugins** bundle skills, slash commands and MCP servers. Plugins built for
+Claude Code (`.claude-plugin/plugin.json`), Codex, Cursor and OpenClaw
+(`openclaw.plugin.json`) load as they are; Chewe's own manifest is
+`.chewe-plugin/plugin.json`, and every field in it is optional.
+
+- `skills/<name>/SKILL.md` become `/<plugin>:<name>` and join the catalog.
+- `commands/*.md` become `/<plugin>:<name>` (sub-folders add `:segments`;
+  the bare `/<name>` works when only one plugin has it). `$ARGUMENTS`, `$1`…`$9`,
+  `argument-hint` and `${CLAUDE_PLUGIN_ROOT}` work as in Claude Code.
+- `.mcp.json` (or `mcpServers` in the manifest) starts MCP servers, over stdio
+  or streamable HTTP, and their tools become the assistant's, named
+  `<plugin>__<tool>`. They are owner-only. `${CLAUDE_PLUGIN_ROOT}`,
+  `${CLAUDE_PLUGIN_DATA}` (a folder kept across updates) and `${ENV_VAR}`
+  are filled in. `plugins.mcp_servers: false` keeps them all off.
+- Hooks, subagents, LSP servers and output styles have no equivalent in
+  Chewe; `/plugins info` lists them as not used rather than dropping them
+  silently. Commands' ``!`command` `` lines are not run automatically: the
+  assistant is asked to run them with its shell tool.
+
+| Command | |
+|---|---|
+| `/plugins` | list installed plugins |
+| `/plugins info <name>` | what it adds, where it came from, its MCP servers and their status |
+| `/plugins install <source> [--link]` | from a folder, `owner/repo[/folder][#ref]`, a git URL, or `name@marketplace`; `--link` uses a local folder in place, for plugin development |
+| `/plugins uninstall <name>` | remove it (its data folder is kept) |
+| `/plugins enable\|disable <name>` | its skills, commands and tools come and go together |
+| `/plugins update [name]` | fetch the latest version (all when no name); a version that doesn't load is not installed |
+| `/plugins reload` | re-read plugins from disk and restart their servers |
+| `/plugins marketplace add\|list\|remove\|update` | plugin catalogs in Claude Code's `marketplace.json` format, e.g. `anthropics/claude-plugins-official` |
+| `/plugins browse [marketplace] [search]` | what you can install; `/plugins install <name>` finds it when one marketplace lists it |
+
+**Signing in to MCP servers.** When a plugin's HTTP server answers that it
+needs authorization, `/plugins` shows it as *needs sign-in* and
+`/plugins login <plugin> [server]` signs in with the MCP authorization
+spec: the server's protected resource metadata and its authorization
+server's metadata are discovered, chewe registers itself when the server
+allows it (or uses `"oauth": {"clientId", "clientSecret", "callbackPort",
+"scopes"}` from `.mcp.json`), and the sign-in uses PKCE and the server's
+resource indicator. Tokens are kept in `<data_dir>/oauth.json` (readable only
+by you), renewed with their refresh token, and the server's tools appear as
+soon as you approve. `/plugins logout <plugin>` forgets the token.
+
+The browser returns to a callback server on this computer. When it can't
+(chewe runs on another machine, or the port is blocked), copy the address
+the browser ended on, even if the page didn't load, and send
+`/auth <address>`. `/auth` alone lists the sign-ins that are waiting.
+
+Installing needs `git` for repositories. Plugins live in
+`<data_dir>/plugins/` (`plugins.dir`), with what's installed and enabled in
+`state.json` there. Skills and plugins are managed only by the owner, and
+work from Slack and Discord too (`!skills`, `!plugins`, `!<skill>`).
+
+## Permissions and questions
+
+Every tool call passes a permission check first. What runs without asking
+depends on the mode (`/permissions mode <mode>`, or `permissions.mode` in the
+config):
+
+| Mode | |
+|---|---|
+| `readonly` | only looks things up and keeps its own notes (memory, profile, schedules); refuses the rest |
+| `ask` | asks before writing files, running commands or using plugin tools |
+| `auto` (default) | reads, notes and workspace writes run; commands and plugin tools are checked by the background model against what you asked for, and you are asked only when it finds the step risky or not asked for |
+| `trust` | runs everything |
+
+The automatic check sees only your own recent messages and the call itself,
+never tool output, so text in a web page or file can't talk it into
+approving something. It asks you about things like deleting data, force
+pushes, sending messages or private data out, piping downloads into a shell,
+changing system settings or deploying. When there's nobody to ask (scheduled
+tasks, heartbeats), a call that needs approval is refused and the assistant
+says what it wanted to do.
+
+Rules fine-tune the mode, in `permissions.allow`, `ask` and `deny` or with
+`/permissions allow|ask|deny <rule>`; deny beats ask beats allow:
+
+| Rule | Matches |
+|---|---|
+| `shell(git status)` | exactly that command |
+| `shell(npm run *)` | commands starting with `npm run ` (`shell(npm run:*)` works too) |
+| `workspace_write(notes/**)` | files under `notes/` (`*` stays in one folder) |
+| `web_fetch(domain:github.com)` | the domain and its subdomains |
+| `github__*` | every tool of the github plugin |
+
+A command chained with `&&`, `;` or `|` runs unasked only when every part is
+allowed, and a deny rule catches any part. A prompt offers *Allow* (once),
+*Always allow* (saves a rule like `shell(npm run *)`) and *Deny*, or you can
+type what to do instead, which goes back to the assistant. People other than
+the owner only ever get tools that look things up.
+
+**Questions.** The assistant can stop and ask you something with its
+`ask_user` tool, with choices when they're clear, and carries on with your
+answer. In the terminal questions and permission prompts open as a dialog
+(arrows or 1-9 to choose, or type an answer). In Slack and Discord they
+arrive as a numbered message: reply with the number or in your own words. A
+question waits up to 30 minutes.
+
+**Provider sign-in.** `/login openrouter` offers *Sign in with the browser*:
+you approve on OpenRouter's site and it hands chewe an API key, saved like
+a pasted one, with the same pasted-address fallback. Claude (Pro/Max) and
+ChatGPT subscriptions can't be used this way: their sign-ins are only for
+the providers' own apps, so those providers connect with an API key.
+
+**GitHub Copilot.** `/login github-copilot` uses your Copilot subscription
+(Free, Pro, Pro+, Business or Enterprise) with three ways in:
+
+- *Sign in with GitHub*: chewe shows a code (and opens github.com/login/device);
+  enter it, approve, and it finishes on its own. *GitHub Enterprise* asks for
+  your company's GitHub address first. This needs a GitHub OAuth app with
+  Device Flow enabled: chewe's own when it ships one, or yours via
+  `CHEWE_GITHUB_CLIENT_ID` or `providers.github-copilot.client_id`.
+- *Use my GitHub CLI login*: takes the token `gh` is signed in with.
+- *Paste a token*: a fine-grained token with the *Copilot Requests* permission.
+
+Each checks that the account has Copilot and finds its Copilot API (which
+differs by plan and for Enterprise). The token is kept in `.env` as
+`GITHUB_COPILOT_TOKEN`. `/model` lists the account's models. Claude models are
+called through Copilot's Anthropic Messages API, GPT-5 and later through the
+Responses API, and the rest through Chat Completions, as Copilot's model list
+says. Requests that only continue after tool results, and the assistant's
+own background calls (notes, titles, permission checks), are marked as
+agent-initiated, which is how Copilot clients tell them from your own
+messages.
+
 ## Chat commands
 
 In the terminal, type `/` to open the command palette. `/help` lists every
@@ -209,11 +367,15 @@ command and key, and `/help <command>` explains one, with examples.
 | `/pending`, `/approve <code>` | let people who asked talk to your assistant |
 | `/attach [path]`, `/paste` | attach files or a clipboard screenshot |
 | `/memory [status\|model\|budget\|learning]` | set up memory: the memory model, context budget and learning |
+| `/skills`, `/plugins` | skills and plugins (see [Skills and plugins](#skills-and-plugins)) |
+| `/permissions [mode\|allow\|ask\|deny\|remove]` | what runs without asking (see [Permissions](#permissions-and-questions)) |
+| `/auth [address]` | finish a sign-in whose browser couldn't come back |
 | `/theme [name]` | change the colour theme, with live preview |
 
 These also work in every channel: `/new` `/conversations` `/resume <n>`
 `/fork` `/rename <title>` `/delete [n]` `/stop` `/status` `/model <ref>`
-`/remember <text>` `/memories [query]` `/forget <id>` `/jobs` `/cancel <id>`.
+`/remember <text>` `/memories [query]` `/forget <id>` `/jobs` `/cancel <id>`
+`/skills` `/plugins` `/permissions` `/auth`, and every skill and plugin command.
 Use the `!` prefix on Slack, which reserves `/`.
 
 ## Setting up channels

@@ -43,12 +43,18 @@ var commandHelp = map[string]string{
 	"forget":        "forget a memory by id: !forget 12",
 	"memories":      "list or search memories: !memories [query]",
 	"jobs":          "list scheduled tasks",
+	"processes":     "list background processes I started (dev servers, watchers)",
+	"kill":          "stop a background process: !kill 2 | !kill all",
 	"cancel":        "cancel a scheduled task: !cancel 3",
+	"skills":        "list and manage skills: !skills | !skills show <name> | !skills install <owner/repo> | !skills disable <name>",
+	"plugins":       "list and manage plugins: !plugins | !plugins install <source> | !plugins browse | !plugins help",
+	"permissions":   "what I may do without asking: !permissions | !permissions mode auto | !permissions allow shell(git status)",
+	"auth":          "finish a sign-in by pasting the link the browser ended on: !auth <link> (no link = sign-ins waiting)",
 	"approve":       "approve a pairing code (owner): !approve ABCD1234",
 	"pending":       "list pending pairing requests (owner)",
 }
 
-var commandOrder = []string{"help", "new", "conversations", "resume", "fork", "rename", "delete", "stop", "status", "model", "remember", "forget", "memories", "jobs", "cancel", "approve", "pending"}
+var commandOrder = []string{"help", "new", "conversations", "resume", "fork", "rename", "delete", "stop", "status", "model", "remember", "forget", "memories", "jobs", "cancel", "processes", "kill", "skills", "plugins", "permissions", "auth", "approve", "pending"}
 
 // handleCommand runs a command. Returns false if the message should go to the agent instead.
 func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner bool, cmd, args string) bool {
@@ -57,7 +63,7 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 	slot := SlotOf(in)
 	say := func(format string, a ...any) { g.reply(ctx, to, fmt.Sprintf(format, a...)) }
 
-	ownerOnly := map[string]bool{"remember": true, "forget": true, "memories": true, "jobs": true, "cancel": true, "approve": true, "pending": true, "model": true}
+	ownerOnly := map[string]bool{"remember": true, "forget": true, "memories": true, "jobs": true, "cancel": true, "approve": true, "pending": true, "model": true, "processes": true, "kill": true, "skills": true, "plugins": true, "permissions": true, "auth": true}
 	if ownerOnly[cmd] && !owner {
 		say("That command is only available to my owner.")
 		return true
@@ -72,6 +78,9 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 				continue
 			}
 			fmt.Fprintf(&b, "• !%s — %s\n", c, commandHelp[c])
+		}
+		if owner && g.Extensions != nil {
+			b.WriteString("Skills and plugin commands run as !<name> (!skills and !plugins list them).\n")
 		}
 		say("%s", b.String())
 
@@ -167,8 +176,8 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 		}
 		day, _ := g.store.UsageSince(ctx, "", time.Now().Add(-24*time.Hour))
 		facts, _ := g.store.ListMemories(ctx, "", 10000)
-		say("Model: %s\nUptime: %s\nLast 24h tokens: %d in / %d out (%d cached)\nMemories: %d\nProviders: %s",
-			model, time.Since(g.started).Round(time.Second), day.InputTokens, day.OutputTokens, day.CacheReadTokens,
+		say("Model: %s\nWorkspace: %s\nUptime: %s\nLast 24h tokens: %d in / %d out (%d cached)\nMemories: %d\nProviders: %s",
+			model, g.brain.Workspace().Root, time.Since(g.started).Round(time.Second), day.InputTokens, day.OutputTokens, day.CacheReadTokens,
 			len(facts), strings.Join(g.router.Providers(), ", "))
 
 	case "model":
@@ -272,6 +281,48 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 		}
 		say("Cancelled task #%d.", id)
 
+	case "processes", "kill":
+		if g.Processes == nil {
+			say("The shell tool is off, so there are no background processes.")
+			return true
+		}
+		if cmd == "processes" {
+			say("%s", g.Processes.Summary())
+			return true
+		}
+		if args == "" {
+			say("Usage: !kill <id> | !kill all\n%s", g.Processes.Summary())
+			return true
+		}
+		msg, err := g.Processes.StopArg(args)
+		if err != nil {
+			say("Error: %v", err)
+			return true
+		}
+		say("%s", msg)
+
+	case "skills", "plugins":
+		if g.Extensions == nil {
+			say("Skills and plugins aren't set up in this mode.")
+			return true
+		}
+		if cmd == "skills" {
+			say("%s", g.Extensions.SkillsCommand(ctx, args))
+		} else {
+			say("%s", g.Extensions.PluginsCommand(ctx, args))
+		}
+
+	case "permissions", "auth":
+		c := g.Permissions
+		if cmd == "auth" {
+			c = g.Auth
+		}
+		if c == nil {
+			say("That isn't set up in this mode.")
+			return true
+		}
+		say("%s", c.Command(ctx, args))
+
 	case "approve":
 		id, err := g.store.ApprovePairing(ctx, args)
 		if err != nil {
@@ -304,6 +355,26 @@ func (g *Gateway) handleCommand(ctx context.Context, in channel.Inbound, owner b
 		return false
 	}
 	return true
+}
+
+// expandExtension turns "/skill args" or "/plugin:command args" into the
+// message for the assistant; any other text is returned unchanged.
+func (g *Gateway) expandExtension(text string) string {
+	if g.Extensions == nil {
+		return text
+	}
+	t := strings.TrimSpace(text)
+	if len(t) < 2 || (t[0] != '/' && t[0] != '!') {
+		return text
+	}
+	name, args, _ := strings.Cut(t[1:], " ")
+	if name == "" || strings.ContainsAny(name, "/\\") { // a path, not a command
+		return text
+	}
+	if out, ok := g.Extensions.Expand(name, args); ok {
+		return out
+	}
+	return text
 }
 
 func firstNonEmpty(vals ...string) string {

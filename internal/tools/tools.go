@@ -113,6 +113,24 @@ func (r *Registry) Register(ts ...Tool) {
 	}
 }
 
+// Unregister removes tools by name (those a plugin added, when it is
+// turned off). Unknown names are ignored.
+func (r *Registry) Unregister(names ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, n := range names {
+		delete(r.tools, n)
+	}
+}
+
+// Has reports whether a tool with this name is registered.
+func (r *Registry) Has(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.tools[name]
+	return ok
+}
+
 // Allowed reports whether caller may use t.
 func (r *Registry) Allowed(t Tool, caller Caller) bool {
 	if slices.Contains(r.policy.Disabled, t.Spec().Name) {

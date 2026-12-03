@@ -7,6 +7,8 @@ package channel
 import (
 	"context"
 	"errors"
+
+	"github.com/chewe-ai/chewe/internal/tools"
 )
 
 // ErrClosed is returned by Start when the channel ended for good (e.g. the
@@ -96,4 +98,11 @@ type Activity interface {
 	// Stopped ends a reply that was cut short (stop or "send now"); the
 	// text streamed so far stays as it is.
 	Stopped(to Target)
+}
+
+// Asker is implemented by channels that can put a question to the owner
+// in their own way (the terminal opens a dialog). Others get the question
+// as a message and the owner's next message as the answer.
+type Asker interface {
+	Ask(ctx context.Context, to Target, q tools.Question) (string, error)
 }

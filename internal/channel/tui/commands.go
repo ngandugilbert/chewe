@@ -25,6 +25,7 @@ const (
 	groupChat  = "Conversation"
 	groupMem   = "Memory & tasks"
 	groupApp   = "Interface"
+	groupExt   = "Skills & plugin commands"
 )
 
 func commands() []command {
@@ -92,6 +93,34 @@ func commands() []command {
 		{name: "cancel", args: "<id>", desc: "cancel a scheduled task", group: groupMem,
 			usage:    "The id is shown by /jobs.",
 			examples: []string{"/cancel 3"}},
+		{name: "processes", desc: "background processes (dev servers, watchers)", group: groupMem,
+			usage: "Lists what the assistant left running with the shell tool, with ids and local URLs."},
+		{name: "kill", args: "<id|all>", desc: "stop a background process", group: groupMem,
+			usage:    "The id is shown by /processes. Everything the process started is stopped too.",
+			examples: []string{"/kill 2", "/kill all"}},
+
+		{name: "skills", args: "[show|install|remove|enable|disable] [name]", desc: "skills your assistant can use", group: groupMem,
+			usage: "Skills are folders with a SKILL.md (the Agent Skills format other agents use too). Your assistant loads one when a task matches it, " +
+				"and you can run one yourself as /<name>. Skills come from your workspace (skills/), ~/.agents/skills, extra folders in the config, and plugins. " +
+				"install copies skills from a folder or repository into your workspace; remove deletes one of yours (a copy is kept); disable turns any skill off.",
+			examples: []string{"/skills", "/skills show weekly-review", "/skills install anthropics/skills/skills/pdf", "/skills disable pdf"}},
+		{name: "plugins", args: "[install|info|update|…] [name]", desc: "add skills, commands and tools", group: groupMem,
+			usage: "Plugins bundle skills, slash commands (/<plugin>:<command>) and MCP servers whose tools your assistant can use. " +
+				"Plugins made for Claude Code, Codex, Cursor and OpenClaw work as they are. Install from a folder, owner/repo, a git URL, " +
+				"or a marketplace: add one with /plugins marketplace add <owner/repo>, see what's in it with /plugins browse, then /plugins install <name>@<marketplace>. " +
+				"/plugins help lists every option.",
+			examples: []string{"/plugins", "/plugins marketplace add anthropics/claude-plugins-official", "/plugins browse", "/plugins install commit-commands@claude-plugins-official",
+				"/plugins install ~/code/my-plugin --link", "/plugins info my-plugin", "/plugins disable my-plugin", "/plugins update"}},
+		{name: "permissions", args: "[mode|allow|ask|deny|remove] […]", desc: "what your assistant may do without asking", group: groupSetup,
+			usage: "Modes: readonly (only looks things up), ask (asks before writing files, running commands or using plugin tools), " +
+				"auto (runs what fits your request and asks when a background check finds a step risky or not asked for; the default), trust (never asks). " +
+				"Rules fine-tune it: deny beats ask beats allow. Choosing \"Always allow\" in a prompt adds an allow rule.",
+			examples: []string{"/permissions", "/permissions mode ask", "/permissions allow shell(git status)", "/permissions allow shell(npm run *)",
+				"/permissions deny shell(git push *)", "/permissions allow web_fetch(domain:github.com)", "/permissions remove shell(git status)"}},
+		{name: "auth", args: "[link]", desc: "finish a sign-in by pasting the link", group: groupSetup,
+			usage: "When a sign-in's browser page can't reach this computer (a remote machine, a blocked port), copy the address the browser ended on — " +
+				"even an error page — and paste it here. Without a link, lists sign-ins that are waiting.",
+			examples: []string{"/auth", "/auth http://localhost:47821/callback?code=…&state=…"}},
 
 		{name: "theme", args: "[name]", desc: "colour theme", group: groupApp, run: cmdTheme,
 			usage:    "Without a name, a list opens with a live preview. Names: auto, chewe, chewe-light, midnight, dracula, nord, gruvbox, tokyo-night, catppuccin, rose-pine, solarized-light, paper, mono.",
@@ -103,12 +132,36 @@ func commands() []command {
 	}
 }
 
-func findCommand(name string) (command, bool) {
+// commandList is the built-in commands followed by those skills and
+// plugins add (forwarded to the gateway, which expands them).
+func (m *model) commandList() []command {
+	list := commands()
+	if m.ctl == nil {
+		return list
+	}
+	builtin := map[string]bool{}
+	for _, c := range list {
+		builtin[c.name] = true
+	}
+	for _, e := range m.ctl.ExtensionCommands() {
+		if builtin[e.Name] {
+			continue // a built-in always wins
+		}
+		desc := e.Desc
+		if len(desc) > 70 {
+			desc = desc[:67] + "..."
+		}
+		list = append(list, command{name: e.Name, args: e.Args, desc: desc, group: groupExt, usage: e.Desc})
+	}
+	return list
+}
+
+func (m *model) findCommand(name string) (command, bool) {
 	name = strings.ToLower(name)
 	if name == "exit" {
 		name = "quit"
 	}
-	for _, c := range commands() {
+	for _, c := range m.commandList() {
 		if c.name == name {
 			return c, true
 		}
@@ -117,13 +170,13 @@ func findCommand(name string) (command, bool) {
 }
 
 // paletteMatches lists commands for the text being typed ("/mo" → model…).
-func paletteMatches(text string) []command {
+func (m *model) paletteMatches(text string) []command {
 	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \n") {
 		return nil
 	}
 	q := strings.ToLower(strings.TrimPrefix(text, "/"))
 	var prefix, inner []command
-	for _, c := range commands() {
+	for _, c := range m.commandList() {
 		switch {
 		case strings.HasPrefix(c.name, q):
 			prefix = append(prefix, c)
@@ -138,7 +191,7 @@ func paletteMatches(text string) []command {
 func (m *model) runCommand(line string) tea.Cmd {
 	name, args, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "/"), " ")
 	args = strings.TrimSpace(args)
-	c, ok := findCommand(name)
+	c, ok := m.findCommand(name)
 	if !ok {
 		m.note(toneErr, "Unknown command /"+name+". Type / to see them all.")
 		return nil
@@ -207,6 +260,25 @@ func cmdLogin(m *model, args string) tea.Cmd {
 }
 
 func (m *model) loginForm(p ProviderInfo) tea.Cmd {
+	if p.GitHubLogin {
+		return m.githubLoginMenu(p)
+	}
+	if p.BrowserLogin && !m.loginByKey {
+		items := []pickItem{
+			{title: "Sign in with the browser", detail: "approve chewe on " + p.Name + "'s site; a key is made for you", value: "browser"},
+			{title: "Paste an API key", detail: "one you already have", value: "key"},
+		}
+		m.dlg = newPicker("Connect "+p.Name, "", items, func(m *model, it pickItem) tea.Cmd {
+			m.dlg = nil
+			if it.value == "browser" {
+				return m.browserLogin(p)
+			}
+			m.loginByKey = true
+			defer func() { m.loginByKey = false }()
+			return m.loginForm(p)
+		})
+		return nil
+	}
 	var fields []Field
 	var help string
 	switch {
@@ -246,6 +318,55 @@ func (m *model) loginForm(p ProviderInfo) tea.Cmd {
 	f.submitText = "checking the connection…"
 	m.dlg = f
 	return nil
+}
+
+// browserLogin signs in to a provider in the browser. The form waits for
+// the browser to come back, and takes the address it ended on when it
+// can't.
+func (m *model) browserLogin(p ProviderInfo) tea.Cmd {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	bl, err := m.ctl.StartBrowserLogin(ctx, p.ID)
+	cancel()
+	if err != nil {
+		m.note(toneErr, "Couldn't start the sign-in: "+err.Error())
+		return nil
+	}
+	help := "Opening " + p.Name + " in your browser. If it didn't open, visit:\n" + bl.URL + "\n\n"
+	if bl.Listening {
+		help += "Approve there and this finishes on its own. If the browser can't get back here (chewe runs on another computer), paste the address it ended on below."
+	} else {
+		help += "Approve there, then paste the address the browser ends on (the page won't load; that's expected)."
+	}
+	f := newForm("Sign in to "+p.Name, help, []Field{{Key: "link", Label: "Address the browser ended on", Hint: "http://localhost:…/callback?code=…"}},
+		func(v map[string]string) tea.Cmd {
+			return m.background(time.Minute, func(ctx context.Context) tea.Msg {
+				if err := m.ctl.CompleteSignIn(ctx, v["link"]); err != nil {
+					return opDoneMsg{err: err}
+				}
+				return opDoneMsg{} // the waiter below reports the result
+			})
+		})
+	f.submitText = "finishing the sign-in…"
+	m.dlg = f
+	return m.background(16*time.Minute, func(ctx context.Context) tea.Msg {
+		res, err := bl.Wait(ctx)
+		return callMsg{fn: func(m *model) tea.Cmd {
+			if m.dlg == f {
+				m.dlg = nil
+				m.layout()
+			}
+			if err != nil {
+				m.note(toneErr, p.Name+" sign-in didn't finish: "+err.Error())
+				return nil
+			}
+			msg := "Signed in to " + p.Name + "."
+			if res.Models > 0 {
+				msg = fmt.Sprintf("Signed in to %s — %d models available.", p.Name, res.Models)
+			}
+			m.note(toneOK, msg)
+			return m.openModelPicker(res.Provider, "Now choose a model from "+p.Name)
+		}}
+	})
 }
 
 func cmdProviders(m *model, _ string) tea.Cmd {
@@ -505,7 +626,7 @@ var keyHelp = [][2]string{
 
 func cmdHelp(m *model, args string) tea.Cmd {
 	if args = strings.TrimPrefix(strings.TrimSpace(args), "/"); args != "" {
-		c, ok := findCommand(args)
+		c, ok := m.findCommand(args)
 		if !ok {
 			m.note(toneErr, "No command /"+args+". Type /help to see them all.")
 			return nil
@@ -516,7 +637,7 @@ func cmdHelp(m *model, args string) tea.Cmd {
 
 	var b strings.Builder
 	group := ""
-	for _, c := range commands() {
+	for _, c := range m.commandList() {
 		if c.group != group {
 			if group != "" {
 				b.WriteString("\n")

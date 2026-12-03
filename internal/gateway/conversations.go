@@ -297,7 +297,8 @@ func (g *Gateway) titleAfterTurn(ctx context.Context, sess *store.Session, input
 		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
 		resp, err := g.router.Stream(tctx, &llm.Request{
-			Model: g.runner.BackgroundModel(),
+			Background: true,
+			Model:      g.runner.BackgroundModel(),
 			System: []llm.SystemBlock{{Text: "You name conversations. Reply with only a short title (2 to 6 words, " +
 				"no quotes, no trailing punctuation) for a conversation that starts with the user's message."}},
 			Messages:  []llm.Message{llm.UserText(clipRunes(text, 2000))},

@@ -103,3 +103,28 @@ func joinBlocks(bs []llm.SystemBlock) string {
 }
 
 func itoa(i int64) string { return strconv.FormatInt(i, 10) }
+
+type fakeCatalog struct{}
+
+func (fakeCatalog) Catalog() string      { return "<available_skills>pdf-from-plugin</available_skills>" }
+func (fakeCatalog) SkillNames() []string { return []string{"pdf-from-plugin"} }
+
+func TestSystemListsSkillsFromTheCatalog(t *testing.T) {
+	b, _ := newBrain(t)
+	ctx := context.Background()
+	// Without a catalog, the workspace's own skills are listed.
+	if owner := joinBlocks(b.System(ctx, tools.Caller{IsOwner: true})); !strings.Contains(owner, "skill-authoring") {
+		t.Errorf("workspace skill missing:\n%s", owner)
+	}
+	b.SetSkills(fakeCatalog{})
+	owner := joinBlocks(b.System(ctx, tools.Caller{IsOwner: true}))
+	if !strings.Contains(owner, "pdf-from-plugin") || !strings.Contains(owner, "skill_load") {
+		t.Errorf("catalog or guidance missing:\n%s", owner)
+	}
+	if stranger := joinBlocks(b.System(ctx, tools.Caller{})); strings.Contains(stranger, "pdf-from-plugin") {
+		t.Error("skills shown to a stranger")
+	}
+	if names := b.SkillNames(); len(names) != 1 || names[0] != "pdf-from-plugin" {
+		t.Errorf("names %v", names)
+	}
+}

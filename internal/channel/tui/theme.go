@@ -289,18 +289,6 @@ func renderBanner(info Info, model string, width int) string {
 	b.WriteString("\n")
 	tagline := lipgloss.NewStyle().Foreground(colText).Bold(true).Render("  your personal assistant")
 	fmt.Fprintf(&b, "%s%s\n\n", tagline, styleFaint.Render("  ·  v"+info.Version))
-
-	facts := []struct{ k, v string }{
-		{"model", model},
-		{"memory", info.Memory},
-		{"workspace", info.Workspace},
-	}
-	for _, f := range facts {
-		if f.v == "" {
-			continue
-		}
-		fmt.Fprintf(&b, "  %s%s\n", styleFaint.Render(padRight(f.k, 10)), styleMuted.Render(f.v))
-	}
 	return b.String()
 }
 

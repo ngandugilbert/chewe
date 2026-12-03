@@ -1,12 +1,12 @@
 package brain
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
+
+	"github.com/chewe-ai/chewe/internal/skills"
 )
 
 // Workspace is the agent's own directory of plain-text files. The owner can
@@ -82,18 +82,12 @@ func (w *Workspace) Read(name string) string {
 
 // Skills lists skills found under skills/*/SKILL.md, sorted by name.
 func (w *Workspace) Skills() []Skill {
-	matches, _ := filepath.Glob(filepath.Join(w.Root, "skills", "*", "SKILL.md"))
-	var out []Skill
-	for _, m := range matches {
-		s := parseSkill(m)
-		rel, _ := filepath.Rel(w.Root, m)
-		s.Path = filepath.ToSlash(rel)
-		if s.Name == "" {
-			s.Name = filepath.Base(filepath.Dir(m))
-		}
-		out = append(out, s)
+	found, _ := skills.Discover([]skills.Root{{Dir: filepath.Join(w.Root, "skills"), Source: "workspace"}})
+	out := make([]Skill, 0, len(found))
+	for _, s := range found {
+		rel, _ := filepath.Rel(w.Root, s.File())
+		out = append(out, Skill{Name: s.Name, Description: s.Description, Path: filepath.ToSlash(rel)})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -111,45 +105,6 @@ func (w *Workspace) WriteSkill(name, description, body string) error {
 	}
 	content := fmt.Sprintf("---\nname: %s\ndescription: %s\nlearned: true\n---\n\n%s\n", name, oneLine(description), strings.TrimSpace(body))
 	return os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o600)
-}
-
-func parseSkill(path string) Skill {
-	var s Skill
-	f, err := os.Open(path) // #nosec G304 -- a SKILL.md found under the workspace
-	if err != nil {
-		return s
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	inFront := false
-	for i := 0; sc.Scan(); i++ {
-		line := strings.TrimSpace(sc.Text())
-		if i == 0 && line == "---" {
-			inFront = true
-			continue
-		}
-		if !inFront {
-			break
-		}
-		if line == "---" {
-			break
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch strings.TrimSpace(k) {
-		case "name":
-			s.Name = v
-		case "description":
-			s.Description = v
-		}
-	}
-	if sc.Err() != nil {
-		return Skill{} // unreadable front matter: treat the skill as having none
-	}
-	return s
 }
 
 func oneLine(s string) string {

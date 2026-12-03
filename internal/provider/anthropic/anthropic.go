@@ -28,6 +28,16 @@ type Config struct {
 	// models that support it, so a policy decline is re-served by another
 	// Claude model inside the same call. On by default.
 	ServerFallbacks *bool
+	// AuthToken sends "Authorization: Bearer" instead of an API key.
+	AuthToken string
+	// Proxy is for Claude served by another platform (GitHub Copilot): only
+	// the core Messages API is used (no server fallbacks or automatic
+	// cache breakpoint), and nothing is taken from ANTHROPIC_* variables,
+	// so an Anthropic key is never sent to the proxy.
+	Proxy bool
+	// Prepare, when set, adjusts each request before it is sent. req is
+	// nil for model listing.
+	Prepare func(r *http.Request, req *llm.Request)
 }
 
 // Provider implements llm.Provider for Claude.
@@ -35,7 +45,11 @@ type Provider struct {
 	name      string
 	client    sdk.Client
 	fallbacks bool
+	proxy     bool
+	prepare   func(r *http.Request, req *llm.Request)
 }
+
+type requestKey struct{}
 
 // New constructs the provider.
 func New(cfg Config) *Provider {
@@ -43,8 +57,22 @@ func New(cfg Config) *Provider {
 		// The router owns retries and fallbacks; avoid multiplying them.
 		option.WithMaxRetries(0),
 	}
+	if cfg.Proxy {
+		opts = append(opts, option.WithoutEnvironmentDefaults())
+	}
 	if cfg.APIKey != "" {
 		opts = append(opts, option.WithAPIKey(cfg.APIKey))
+	}
+	if cfg.AuthToken != "" {
+		opts = append(opts, option.WithAuthToken(cfg.AuthToken))
+	}
+	if cfg.Prepare != nil {
+		prepare := cfg.Prepare
+		opts = append(opts, option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			req, _ := r.Context().Value(requestKey{}).(*llm.Request)
+			prepare(r, req)
+			return next(r)
+		}))
 	}
 	if cfg.BaseURL != "" {
 		opts = append(opts, option.WithBaseURL(cfg.BaseURL))
@@ -53,8 +81,8 @@ func New(cfg Config) *Provider {
 	if name == "" {
 		name = "anthropic"
 	}
-	fb := cfg.ServerFallbacks == nil || *cfg.ServerFallbacks
-	return &Provider{name: name, client: sdk.NewClient(opts...), fallbacks: fb}
+	fb := (cfg.ServerFallbacks == nil || *cfg.ServerFallbacks) && !cfg.Proxy
+	return &Provider{name: name, client: sdk.NewClient(opts...), fallbacks: fb, proxy: cfg.Proxy, prepare: cfg.Prepare}
 }
 
 // Name implements llm.Provider.
@@ -67,7 +95,7 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request, on llm.EventFun
 		return nil, &llm.Error{Kind: llm.ErrInvalidRequest, Provider: p.name, Model: req.Model, Err: err}
 	}
 
-	stream := p.client.Beta.Messages.NewStreaming(ctx, params)
+	stream := p.client.Beta.Messages.NewStreaming(context.WithValue(ctx, requestKey{}, req), params)
 	defer stream.Close()
 
 	msg := sdk.BetaMessage{}
@@ -125,7 +153,9 @@ func (p *Provider) buildParams(req *llm.Request) (sdk.BetaMessageNewParams, erro
 		params.System = append(params.System, tb)
 	}
 	// Automatic breakpoint on the conversation tail, so history is cached too.
-	params.CacheControl = sdk.NewBetaCacheControlEphemeralParam()
+	if !p.proxy {
+		params.CacheControl = sdk.NewBetaCacheControlEphemeralParam()
+	}
 
 	for _, t := range req.Tools {
 		tp, err := toolParam(t)

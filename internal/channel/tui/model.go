@@ -91,8 +91,12 @@ type model struct {
 	width, height int
 	ready         bool
 
-	dlg    dialog // open picker or form, if any
-	palSel int    // selected row in the /command palette
+	dlg dialog // open picker or form, if any
+	// askQueue holds the assistant's questions waiting for the open dialog to close.
+	askQueue []askMsg
+	// loginByKey skips the browser-or-key choice when building a login form.
+	loginByKey bool
+	palSel     int // selected row in the /command palette
 
 	entries  []entry
 	live     strings.Builder // assistant text streaming in right now
@@ -215,6 +219,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.pasteText(msg.Content)
+
+	case askMsg:
+		m.openAsk(msg)
+		m.refresh()
+		return m, nil
+
+	case askCancelMsg:
+		m.cancelAsk(msg.id)
+		m.refresh()
+		return m, nil
 
 	case callMsg:
 		cmd := msg.fn(m)
@@ -416,13 +430,14 @@ func (m *model) updateDialog(msg tea.Msg) tea.Cmd {
 	if closed && m.dlg == d {
 		m.dlg = nil
 	}
+	m.nextAsk()
 	m.layout()
 	m.refresh()
 	return cmd
 }
 
 func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
-	matches := paletteMatches(m.ta.Value())
+	matches := m.paletteMatches(m.ta.Value())
 	if len(matches) > 0 {
 		switch msg.String() {
 		case "up", "ctrl+p":
@@ -444,7 +459,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		case "enter":
 			typed := strings.TrimPrefix(m.ta.Value(), "/")
 			name := typed
-			if _, exact := findCommand(typed); !exact {
+			if _, exact := m.findCommand(typed); !exact {
 				name = matches[min(m.palSel, len(matches)-1)].name
 			}
 			m.ta.Reset()
@@ -617,7 +632,7 @@ func (m *model) resize(w, h int) {
 // layout sizes the transcript around the input box and command palette.
 func (m *model) layout() {
 	used := m.ta.Height() + 4 // input box (lines + border) + status + footer
-	if n := len(paletteMatches(m.ta.Value())); n > 0 {
+	if n := len(m.paletteMatches(m.ta.Value())); n > 0 {
 		used += min(n, paletteRows)
 	}
 	if tray := m.queueTray(); tray != "" {
@@ -779,7 +794,7 @@ func (m *model) View() tea.View {
 
 // palette lists matching /commands above the input while one is typed.
 func (m *model) palette() string {
-	matches := paletteMatches(m.ta.Value())
+	matches := m.paletteMatches(m.ta.Value())
 	if len(matches) == 0 {
 		return ""
 	}
@@ -833,7 +848,7 @@ func (m *model) statusLine() string {
 // footer shows only the keys that matter right now; the full list is in /help.
 func (m *model) footer() string {
 	switch {
-	case len(paletteMatches(m.ta.Value())) > 0:
+	case len(m.paletteMatches(m.ta.Value())) > 0:
 		return m.footerWith([][2]string{{"↑↓", "choose"}, {"tab", "complete"}, {"enter", "run"}, {"esc", "close"}})
 	case m.busy():
 		return m.footerWith([][2]string{{"enter", "queue"}, {"ctrl+s", "send now"}, {"esc", "stop"}})

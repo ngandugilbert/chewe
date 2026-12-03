@@ -136,6 +136,10 @@ type Request struct {
 	Effort    Effort
 	// ShowThinking asks providers that support it to return readable reasoning summaries.
 	ShowThinking bool
+	// Background marks calls the assistant makes on its own (notes,
+	// titles, learning, permission checks) rather than in answer to a
+	// person. Providers that bill per request can label them as such.
+	Background bool
 }
 
 // StopReason says why generation ended.

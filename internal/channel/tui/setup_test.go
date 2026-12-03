@@ -15,6 +15,8 @@ type fakeControl struct {
 	connected map[string]bool
 	model     string
 	logins    []LoginRequest
+	github    []GitHubLoginRequest
+	githubErr error
 	channels  map[string]map[string]string
 	theme     string
 	convs     []*fakeConv // most recent first
@@ -97,6 +99,7 @@ func (f *fakeControl) Providers() []ProviderInfo {
 		{ID: "anthropic", Name: "Anthropic (Claude)", NeedsKey: true, Connected: f.connected["anthropic"]},
 		{ID: "nvidia", Name: "NVIDIA", NeedsKey: true, KeyURL: "https://build.nvidia.com", Connected: f.connected["nvidia"]},
 		{ID: "ollama", Name: "Ollama (local)", BaseURL: "http://localhost:11434/v1", Connected: f.connected["ollama"]},
+		{ID: "github-copilot", Name: "GitHub Copilot", NeedsKey: true, GitHubLogin: true, Connected: f.connected["github-copilot"]},
 	}
 }
 func (f *fakeControl) Login(_ context.Context, r LoginRequest) (LoginResult, error) {
@@ -131,6 +134,9 @@ func (f *fakeControl) ConnectChannel(_ context.Context, id string, v map[string]
 func (f *fakeControl) DisconnectChannel(string) error { return nil }
 func (f *fakeControl) ConfigPath() string             { return "chewe.yaml" }
 func (f *fakeControl) SetTheme(id string) error       { f.theme = id; return nil }
+func (f *fakeControl) ExtensionCommands() []ExtensionCommand {
+	return []ExtensionCommand{{Name: "weekly-review", Desc: "plan the week"}, {Name: "help", Desc: "a skill that must not hide /help"}}
+}
 
 // run executes a command and feeds its message (and follow-ups) back in.
 func run(m *model, cmd tea.Cmd) {
@@ -248,6 +254,39 @@ func TestFirstRunSetupFlow(t *testing.T) {
 	}
 }
 
+func TestSkillCommandsInPalette(t *testing.T) {
+	ctl := &fakeControl{connected: map[string]bool{"nvidia": true}, model: "nvidia/x", channels: map[string]map[string]string{}}
+	var sent []string
+	m := newModel(context.Background(), Info{Name: "Chewe"}, ctl, func(s string, _ []string, _ bool) { sent = append(sent, s) })
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 28})
+
+	press(m, "/week")
+	if !strings.Contains(plainFrame(m), "/weekly-review") {
+		t.Fatalf("palette lacks the skill:\n%s", plainFrame(m))
+	}
+	press(m, "enter")
+	if len(sent) != 1 || sent[0] != "/weekly-review" {
+		t.Fatalf("skill command not forwarded: %v", sent)
+	}
+	press(m, "/weekly-review plan monday")
+	press(m, "enter")
+	if len(sent) != 2 || sent[1] != "/weekly-review plan monday" {
+		t.Fatalf("with arguments: %v", sent)
+	}
+	// A skill named like a built-in never replaces it.
+	if c, ok := m.findCommand("help"); !ok || c.run == nil {
+		t.Fatal("/help was replaced by a skill")
+	}
+	if c, ok := m.findCommand("skills"); !ok || c.run != nil {
+		t.Fatal("/skills should be forwarded to the gateway")
+	}
+	press(m, "/help")
+	press(m, "enter")
+	if f := plainFrame(m); !strings.Contains(f, "Skills & plugin commands") {
+		t.Fatalf("help lacks the skills group:\n%s", f)
+	}
+}
+
 func TestPaletteAndForwarding(t *testing.T) {
 	ctl := &fakeControl{connected: map[string]bool{"nvidia": true}, model: "nvidia/x", channels: map[string]map[string]string{}}
 	var sent []string
@@ -255,7 +294,7 @@ func TestPaletteAndForwarding(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 28})
 
 	press(m, "/")
-	if got := len(paletteMatches(m.ta.Value())); got < 10 {
+	if got := len(m.paletteMatches(m.ta.Value())); got < 10 {
 		t.Fatalf("palette shows %d commands", got)
 	}
 	checkFits(t, "palette", frame(m), 80, 28)
@@ -303,5 +342,65 @@ func TestPaletteAndForwarding(t *testing.T) {
 	press(m, "enter")
 	if !strings.Contains(plainFrame(m), "Unknown command /nope") {
 		t.Fatal("unknown command should be reported")
+	}
+}
+
+func (f *fakeControl) StartBrowserLogin(context.Context, string) (BrowserLogin, error) {
+	return BrowserLogin{}, errors.New("no browser login")
+}
+func (f *fakeControl) CompleteSignIn(context.Context, string) error { return nil }
+func (f *fakeControl) StartGitHubLogin(_ context.Context, r GitHubLoginRequest) (GitHubLogin, error) {
+	f.github = append(f.github, r)
+	if f.githubErr != nil {
+		err := f.githubErr
+		return GitHubLogin{Wait: func(context.Context) (LoginResult, error) { return LoginResult{}, err }}, nil
+	}
+	if r.Method == "device" {
+		return GitHubLogin{Code: "ABCD-1234", URL: "https://github.com/login/device", Wait: func(ctx context.Context) (LoginResult, error) {
+			return LoginResult{Provider: r.Provider, Models: 3}, nil
+		}}, nil
+	}
+	return GitHubLogin{Wait: func(context.Context) (LoginResult, error) { return LoginResult{Provider: r.Provider, Models: 3}, nil }}, nil
+}
+
+func TestGitHubCopilotLogin(t *testing.T) {
+	ctl := &fakeControl{connected: map[string]bool{"nvidia": true}, model: "nvidia/x", channels: map[string]map[string]string{}}
+	m := newModel(context.Background(), Info{Name: "Chewe"}, ctl, func(string, []string, bool) {})
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+	press(m, "/login")
+	press(m, "enter")
+	press(m, "copilot")
+	press(m, "enter")
+	if !strings.Contains(plainFrame(m), "Sign in with GitHub") {
+		t.Fatalf("expected the GitHub Copilot menu (%T):\n%s", m.dlg, plainFrame(m))
+	}
+	// No GitHub app is set up yet: the device sign-in asks for one first.
+	press(m, "enter") // Sign in with GitHub
+	if f := plainFrame(m); !strings.Contains(f, "Enable Device Flow") {
+		t.Fatalf("expected the app setup form:\n%s", f)
+	}
+	press(m, "Ov23-test")
+	press(m, "enter")
+	if len(ctl.github) != 1 || ctl.github[0].Method != "device" || ctl.github[0].ClientID != "Ov23-test" {
+		t.Fatalf("github logins: %+v", ctl.github)
+	}
+	// It connected: the model picker for the provider is open.
+	if pk, ok := m.dlg.(*picker); !ok || !strings.Contains(pk.title, "GitHub Copilot") {
+		t.Fatalf("expected the model picker after connecting (%T):\n%s", m.dlg, plainFrame(m))
+	}
+	press(m, "esc")
+
+	// A failure is reported, not swallowed.
+	ctl.githubErr = errors.New("the GitHub CLI isn't signed in")
+	press(m, "/login github-copilot")
+	press(m, "enter")
+	press(m, "down")
+	press(m, "down")
+	press(m, "enter") // Use my GitHub CLI login
+	if m.dlg != nil {
+		t.Fatalf("dialog still open (%T)", m.dlg)
+	}
+	if f := plainFrame(m); !strings.Contains(f, "isn't signed in") {
+		t.Fatalf("error not shown:\n%s", f)
 	}
 }

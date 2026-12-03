@@ -38,6 +38,9 @@ type Config struct {
 	// temperature, top_p or chat_template_kwargs.
 	ExtraBody  map[string]any
 	HTTPClient *http.Client
+	// Prepare, when set, adjusts each request before it is sent (headers
+	// that depend on the call). req is nil for model listing and key checks.
+	Prepare func(r *http.Request, req *llm.Request)
 }
 
 // Provider implements llm.Provider over Chat Completions.
@@ -162,6 +165,9 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request, on llm.EventFun
 	}
 	for k, v := range p.cfg.Headers {
 		httpReq.Header.Set(k, v)
+	}
+	if p.cfg.Prepare != nil {
+		p.cfg.Prepare(httpReq, req)
 	}
 
 	resp, err := p.http.Do(httpReq)
@@ -452,6 +458,9 @@ func (p *Provider) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	}
 	for k, v := range p.cfg.Headers {
 		req.Header.Set(k, v)
+	}
+	if p.cfg.Prepare != nil {
+		p.cfg.Prepare(req, nil)
 	}
 	resp, err := p.http.Do(req)
 	if err != nil {

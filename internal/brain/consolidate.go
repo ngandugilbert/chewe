@@ -86,11 +86,12 @@ func (l *Learner) condenseProfile(ctx context.Context) error {
 		return nil
 	}
 	resp, err := l.Provider.Stream(ctx, &llm.Request{
-		Model:     l.model(),
-		System:    []llm.SystemBlock{{Text: fmt.Sprintf(condenseSystem, profileTargetChars), Cache: true}},
-		Messages:  []llm.Message{llm.UserText(fmt.Sprintf("<profile chars=\"%d\">\n%s\n</profile>\n\nReturn the JSON object now.", len(profile), profile))},
-		MaxTokens: 8000,
-		Effort:    llm.EffortLow,
+		Background: true,
+		Model:      l.model(),
+		System:     []llm.SystemBlock{{Text: fmt.Sprintf(condenseSystem, profileTargetChars), Cache: true}},
+		Messages:   []llm.Message{llm.UserText(fmt.Sprintf("<profile chars=\"%d\">\n%s\n</profile>\n\nReturn the JSON object now.", len(profile), profile))},
+		MaxTokens:  8000,
+		Effort:     llm.EffortLow,
 	}, nil)
 	if err != nil {
 		return err
@@ -228,11 +229,12 @@ func (l *Learner) Consolidate(ctx context.Context) (int, error) {
 	prompt += "Return the JSON object now."
 
 	resp, err := l.Provider.Stream(ctx, &llm.Request{
-		Model:     l.model(),
-		System:    []llm.SystemBlock{{Text: consolidateSystem, Cache: true}},
-		Messages:  []llm.Message{llm.UserText(prompt)},
-		MaxTokens: 8000,
-		Effort:    llm.EffortLow,
+		Background: true,
+		Model:      l.model(),
+		System:     []llm.SystemBlock{{Text: consolidateSystem, Cache: true}},
+		Messages:   []llm.Message{llm.UserText(prompt)},
+		MaxTokens:  8000,
+		Effort:     llm.EffortLow,
 	}, nil)
 	if err != nil {
 		return 0, err

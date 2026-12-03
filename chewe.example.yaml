@@ -51,6 +51,11 @@ providers:
   #   type: openai
   #   base_url: https://openrouter.ai/api/v1
   #   api_key: ${OPENROUTER_API_KEY}
+  # github:
+  #   type: openai
+  #   base_url: https://models.github.ai/inference
+  #   api_key: ${GITHUB_TOKEN}
+  #   max_tokens_param: max_tokens
   # gemini:
   #   type: openai
   #   base_url: https://generativelanguage.googleapis.com/v1beta/openai
@@ -77,7 +82,8 @@ channels:
 
 tools:
   disabled: []                # e.g. [web_fetch]
-  allow_dangerous: false      # true enables the shell tool for the owner
+  allow_dangerous: false      # true enables the shell tool for the owner; servers it starts
+                              # run in the background (see !processes, !kill) and stop on exit
   shell_workdir: ""
   web_fetch_allow_lan: false
   timeout_seconds: 120
@@ -86,6 +92,20 @@ learning:
   enabled: true               # reflect on conversations and learn
   idle_minutes: 10            # reflect after a conversation is quiet this long
   learn_skills: true          # let the agent write reusable skills
+
+skills:                       # Agent Skills: folders with a SKILL.md (see /skills)
+  shared: true                # also load ~/.agents/skills, shared with other agents
+  dirs: []                    # extra folders to search, e.g. [~/my-skills]
+
+plugins:                      # see /plugins
+  dir: ""                     # default <data_dir>/plugins
+  mcp_servers: true           # start the MCP servers plugins bring (their tools are owner-only)
+
+permissions:                  # what the assistant does without asking; see /permissions
+  mode: auto                  # readonly | ask | auto | trust
+  allow: []                   # e.g. "shell(git status)", "shell(npm run *)", "web_fetch(domain:github.com)", "github__*"
+  ask: []                     # always ask for these, whatever the mode
+  deny: []                    # never, e.g. "shell(git push *)"; deny beats ask beats allow
 
 memory:                       # keeps long conversations inside the context window
   observe_at_tokens: 30000    # recent messages above this are replaced by dated notes

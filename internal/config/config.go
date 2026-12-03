@@ -36,7 +36,44 @@ type Config struct {
 	Memory    MemoryConfig              `yaml:"memory"`
 	Heartbeat HeartbeatConfig           `yaml:"heartbeat"`
 	UI        UIConfig                  `yaml:"ui"`
+	Skills    SkillsConfig              `yaml:"skills"`
+	Plugins   PluginsConfig             `yaml:"plugins"`
+	// Permissions decide what the assistant does without asking.
+	Permissions PermissionsConfig `yaml:"permissions"`
 }
+
+// PermissionsConfig sets what runs without asking the owner.
+type PermissionsConfig struct {
+	// Mode: readonly, ask, auto (default) or trust.
+	Mode string `yaml:"mode"`
+	// Rules like "shell(git status)", "web_fetch(domain:github.com)",
+	// "github__*". Deny wins over ask, which wins over allow.
+	Allow []string `yaml:"allow"`
+	Ask   []string `yaml:"ask"`
+	Deny  []string `yaml:"deny"`
+}
+
+// SkillsConfig says where skills are found besides the workspace.
+type SkillsConfig struct {
+	// Dirs are extra folders searched for skills (each holding <name>/SKILL.md).
+	Dirs []string `yaml:"dirs"`
+	// Shared also loads ~/.agents/skills, which other agents use (default true).
+	Shared *bool `yaml:"shared"`
+}
+
+// PluginsConfig controls plugins.
+type PluginsConfig struct {
+	// Dir holds installed plugins and marketplaces. Default <data_dir>/plugins
+	Dir string `yaml:"dir"`
+	// MCPServers starts the MCP servers plugins bring (default true).
+	MCPServers *bool `yaml:"mcp_servers"`
+}
+
+// SharedSkills reports whether ~/.agents/skills is loaded (default true).
+func (c *Config) SharedSkills() bool { return c.Skills.Shared == nil || *c.Skills.Shared }
+
+// PluginServers reports whether plugins' MCP servers run (default true).
+func (c *Config) PluginServers() bool { return c.Plugins.MCPServers == nil || *c.Plugins.MCPServers }
 
 // AgentConfig tunes the agent.
 type AgentConfig struct {
@@ -67,6 +104,9 @@ type ProviderConfig struct {
 	MaxTokensParam  string            `yaml:"max_tokens_param"` // openai type: max_completion_tokens (default) | max_tokens
 	ExtraBody       map[string]any    `yaml:"extra_body"`       // openai type: merged into each request
 	ServerFallbacks *bool             `yaml:"server_fallbacks"`
+	// ClientID is the GitHub OAuth app used for the github-copilot device
+	// sign-in (default: chewe's own, or CHEWE_GITHUB_CLIENT_ID).
+	ClientID string `yaml:"client_id"`
 }
 
 // ChannelsConfig enables messaging platforms.
@@ -212,6 +252,10 @@ func (c *Config) applyDefaults() {
 		c.Workspace = filepath.Join(c.DataDir, "workspace")
 	}
 	c.Workspace = expandHome(c.Workspace)
+	if c.Plugins.Dir == "" {
+		c.Plugins.Dir = filepath.Join(c.DataDir, "plugins")
+	}
+	c.Plugins.Dir = expandHome(c.Plugins.Dir)
 	if c.Agent.Name == "" {
 		c.Agent.Name = "Chewe"
 	}

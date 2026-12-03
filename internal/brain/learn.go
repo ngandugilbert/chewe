@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -258,11 +259,12 @@ func (l *Learner) reflectChunk(ctx context.Context, sessionID string, msgs []sto
 	fmt.Fprintf(&prompt, "<transcript>\n%s\n</transcript>\n\nReturn the JSON object now.", transcript)
 
 	resp, err := l.Provider.Stream(ctx, &llm.Request{
-		Model:     l.model(),
-		System:    []llm.SystemBlock{{Text: reflectSystem, Cache: true}},
-		Messages:  []llm.Message{llm.UserText(prompt.String())},
-		MaxTokens: 8000,
-		Effort:    llm.EffortLow,
+		Background: true,
+		Model:      l.model(),
+		System:     []llm.SystemBlock{{Text: reflectSystem, Cache: true}},
+		Messages:   []llm.Message{llm.UserText(prompt.String())},
+		MaxTokens:  8000,
+		Effort:     llm.EffortLow,
 	}, nil)
 	if err != nil {
 		return err
@@ -302,10 +304,7 @@ func (l *Learner) existingKnowledge(ctx context.Context, transcript string) stri
 	if ms, err := l.Store.ListMemories(ctx, store.KindFact, 60); err == nil {
 		write(ms)
 	}
-	var skills []string
-	for _, s := range l.Brain.Workspace().Skills() {
-		skills = append(skills, s.Name)
-	}
+	skills := l.Brain.SkillNames()
 	out := ""
 	if p := l.Brain.Workspace().ForPrompt(UserFile); p != "" {
 		out += "<profile>\n" + p + "\n</profile>\n\n"
@@ -383,8 +382,9 @@ func (l *Learner) apply(ctx context.Context, sessionID string, r reflection) int
 	}
 	if _, _, skills := l.Settings(); skills {
 		ws := l.Brain.Workspace()
+		installed := l.Brain.SkillNames() // a plugin's or shared skill of the same name counts too
 		for _, s := range r.Skills {
-			if !skillName.MatchString(s.Name) || strings.TrimSpace(s.Body) == "" || ws.SkillExists(s.Name) {
+			if !skillName.MatchString(s.Name) || strings.TrimSpace(s.Body) == "" || ws.SkillExists(s.Name) || slices.Contains(installed, s.Name) {
 				continue
 			}
 			if err := ws.WriteSkill(s.Name, s.Description, s.Body); err == nil {

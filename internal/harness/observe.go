@@ -405,11 +405,12 @@ func (r *Runner) observeSpan(ctx context.Context, sessionID string, msgs []store
 		ObserverTranscript(msgs, r.Memory().Location))
 
 	resp, err := r.provider.Stream(ctx, &llm.Request{
-		Model:     r.BackgroundModel(),
-		System:    []llm.SystemBlock{{Text: observerPrompt, Cache: true}},
-		Messages:  []llm.Message{llm.UserText(prompt.String())},
-		MaxTokens: 8000,
-		Effort:    llm.EffortLow,
+		Background: true,
+		Model:      r.BackgroundModel(),
+		System:     []llm.SystemBlock{{Text: observerPrompt, Cache: true}},
+		Messages:   []llm.Message{llm.UserText(prompt.String())},
+		MaxTokens:  8000,
+		Effort:     llm.EffortLow,
 	}, nil)
 	if err != nil {
 		return err
@@ -498,11 +499,12 @@ func (r *Runner) reflect(ctx context.Context, sessionID string) error {
 		prompt := fmt.Sprintf("<observation_log>\n%s\n</observation_log>\n\n%sRewrite the log now, in under about %d words.",
 			log.String(), note, target*3/4)
 		resp, err := r.provider.Stream(ctx, &llm.Request{
-			Model:     r.BackgroundModel(),
-			System:    []llm.SystemBlock{{Text: reflectorPrompt, Cache: true}},
-			Messages:  []llm.Message{llm.UserText(prompt)},
-			MaxTokens: max(8000, target*2),
-			Effort:    llm.EffortLow,
+			Background: true,
+			Model:      r.BackgroundModel(),
+			System:     []llm.SystemBlock{{Text: reflectorPrompt, Cache: true}},
+			Messages:   []llm.Message{llm.UserText(prompt)},
+			MaxTokens:  max(8000, target*2),
+			Effort:     llm.EffortLow,
 		}, nil)
 		if err != nil {
 			if best != "" {

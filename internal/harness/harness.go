@@ -42,6 +42,8 @@ type Config struct {
 	MaxTokens    int           // per call output cap; default 32000
 	Effort       llm.Effort    // default reasoning effort
 	ToolTimeout  time.Duration // per tool call; default 2m
+	// Gate decides whether each tool call may run (nil: all run).
+	Gate tools.Gate
 	// Memory tunes observational memory for long conversations.
 	Memory MemoryConfig
 }
@@ -68,6 +70,9 @@ type Turn struct {
 	Sink    Sink
 	// Ephemeral turns (heartbeats) are not persisted to the transcript.
 	Ephemeral bool
+	// Asker reaches the owner for questions and approvals; nil when the
+	// turn isn't interactive (scheduled work, strangers).
+	Asker tools.Asker
 }
 
 // Result of a turn.
@@ -220,7 +225,7 @@ func (r *Runner) Run(ctx context.Context, t Turn) (*Result, error) {
 			return res, nil
 		}
 
-		results := r.runTools(ctx, calls, t, resp.StopReason == llm.StopMaxTokens, invalid)
+		results := r.runTools(ctx, calls, t, resp.StopReason == llm.StopMaxTokens, invalid, ownerWords(msgs[turnStart:], history))
 		msgs = append(msgs, results)
 		if err := r.persist(ctx, sess.ID, results, t.Ephemeral); err != nil {
 			return res, err
@@ -246,12 +251,12 @@ func (r *Runner) persist(ctx context.Context, sessionID string, m llm.Message, e
 
 // runTools executes all calls of one assistant message concurrently and
 // returns a single user message with every result, in call order.
-func (r *Runner) runTools(ctx context.Context, calls []llm.Part, t Turn, truncated bool, invalid map[string]bool) llm.Message {
+func (r *Runner) runTools(ctx context.Context, calls []llm.Part, t Turn, truncated bool, invalid map[string]bool, recent []string) llm.Message {
 	out := make([]llm.Part, len(calls))
 	var wg sync.WaitGroup
 	for i, c := range calls {
 		wg.Go(func() {
-			text, err := r.runTool(ctx, c, t, truncated || invalid[c.ToolCallID])
+			text, err := r.runTool(ctx, c, t, truncated || invalid[c.ToolCallID], recent)
 			part := llm.Part{Kind: llm.PartToolResult, ToolCallID: c.ToolCallID, ToolName: c.ToolName, Text: text}
 			if err != nil {
 				part.IsError = true
@@ -264,13 +269,21 @@ func (r *Runner) runTools(ctx context.Context, calls []llm.Part, t Turn, truncat
 	return llm.Message{Role: llm.RoleUser, Parts: out}
 }
 
-func (r *Runner) runTool(ctx context.Context, c llm.Part, t Turn, truncated bool) (out string, err error) {
+func (r *Runner) runTool(ctx context.Context, c llm.Part, t Turn, truncated bool, recent []string) (out string, err error) {
 	if truncated {
 		return "", errors.New("tool arguments were incomplete or not valid JSON, so the call was not run; retry with complete, smaller arguments")
 	}
 	tool, ok := r.tools.Get(c.ToolName, t.Caller)
 	if !ok {
 		return "", fmt.Errorf("tool %q is not available", c.ToolName)
+	}
+	// Permission comes first, outside the tool's timeout: it may wait for
+	// the owner to answer.
+	if r.cfg.Gate != nil {
+		if err := r.cfg.Gate.Check(ctx, tools.Approval{Tool: tool, Args: c.Args, Caller: t.Caller, Asker: t.Asker, Recent: recent}); err != nil {
+			r.log.Info("tool call not permitted", "tool", c.ToolName, "reason", err)
+			return "", err
+		}
 	}
 	t.Sink.ToolStart(c.ToolName)
 	defer func() {
@@ -279,12 +292,53 @@ func (r *Runner) runTool(ctx context.Context, c llm.Part, t Turn, truncated bool
 		}
 		t.Sink.ToolEnd(c.ToolName, err)
 	}()
-	tctx, cancel := context.WithTimeout(ctx, r.cfg.ToolTimeout)
-	defer cancel()
+	tctx := tools.WithAsker(ctx, t.Asker)
+	if _, waits := tool.(tools.Untimed); !waits {
+		var cancel context.CancelFunc
+		tctx, cancel = context.WithTimeout(tctx, r.cfg.ToolTimeout)
+		defer cancel()
+	}
 	start := time.Now()
 	out, err = tool.Run(tctx, tools.Call{Args: c.Args, Caller: t.Caller})
 	r.log.Debug("tool run", "tool", c.ToolName, "dur", time.Since(start), "err", err)
 	return out, err
+}
+
+// ownerWords collects what the owner said in this turn and the few turns
+// before it (newest last), without turn context, tool results or anything
+// a tool returned: the intent automatic approvals are judged against.
+func ownerWords(turn, history []llm.Message) []string {
+	var out []string
+	add := func(m llm.Message) {
+		if m.Role != llm.RoleUser {
+			return
+		}
+		for _, p := range m.Parts {
+			if p.Kind != llm.PartText {
+				continue
+			}
+			text := p.Text
+			if strings.HasPrefix(text, ContextTag) {
+				continue
+			}
+			if text = strings.TrimSpace(text); text != "" {
+				if len(text) > 2000 {
+					text = text[:2000] + "…"
+				}
+				out = append(out, text)
+			}
+		}
+	}
+	for _, m := range history {
+		add(m)
+	}
+	for _, m := range turn {
+		add(m)
+	}
+	if len(out) > 6 {
+		out = out[len(out)-6:]
+	}
+	return out
 }
 
 // loadHistory returns the session's live transcript, repairing a dangling

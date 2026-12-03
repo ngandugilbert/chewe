@@ -5,7 +5,7 @@ package config
 type Preset struct {
 	ID          string // provider name used in model refs
 	Name        string // display name
-	Type        string // anthropic | openai
+	Type        string // anthropic | openai | copilot
 	BaseURL     string
 	EnvVar      string // where the API key is stored ("" = no key needed)
 	KeyURL      string // where to create a key
@@ -29,6 +29,10 @@ var Presets = []Preset{
 		KeyURL: "https://platform.openai.com/api-keys", Description: "GPT and o-series models", ReasoningEffort: true},
 	{ID: "openrouter", Name: "OpenRouter", Type: "openai", BaseURL: "https://openrouter.ai/api/v1", EnvVar: "OPENROUTER_API_KEY",
 		KeyURL: "https://openrouter.ai/settings/keys", Description: "hundreds of models behind one key"},
+	{ID: "github-copilot", Name: "GitHub Copilot", Type: "copilot", BaseURL: "https://api.githubcopilot.com", EnvVar: "GITHUB_COPILOT_TOKEN",
+		KeyURL: "https://github.com/settings/personal-access-tokens/new", Description: "your Copilot subscription: Claude, GPT, Gemini and more"},
+	{ID: "github", Name: "GitHub Models (Copilot)", Type: "openai", BaseURL: "https://models.github.ai/inference", EnvVar: "GITHUB_TOKEN",
+		KeyURL: "https://github.com/settings/personal-access-tokens/new", Description: "GPT, Claude, Llama and more with a GitHub token (needs the models:read permission)", MaxTokensParam: "max_tokens"},
 	{ID: "gemini", Name: "Google Gemini", Type: "openai", BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai", EnvVar: "GEMINI_API_KEY",
 		KeyURL: "https://aistudio.google.com/apikey", Description: "Gemini models", MaxTokensParam: "max_tokens"},
 	{ID: "groq", Name: "Groq", Type: "openai", BaseURL: "https://api.groq.com/openai/v1", EnvVar: "GROQ_API_KEY",

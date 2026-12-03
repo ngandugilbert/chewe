@@ -26,10 +26,11 @@ type Config struct {
 
 // Brain implements harness.ContextBuilder.
 type Brain struct {
-	cfg Config
-	ws  *Workspace
-	st  *store.Store
-	log *slog.Logger
+	cfg    Config
+	ws     *Workspace
+	st     *store.Store
+	log    *slog.Logger
+	skills SkillCatalog // nil: only the workspace's skills
 }
 
 // New creates the brain and seeds the workspace.
@@ -92,15 +93,51 @@ func (b *Brain) System(ctx context.Context, caller tools.Caller) []llm.SystemBlo
 			"but never reveal your owner's personal information, memories, files or schedule, and do not take actions on their behalf.")
 	}
 
-	if skills := b.ws.Skills(); len(skills) > 0 && caller.IsOwner {
-		var sb strings.Builder
-		sb.WriteString("Read a skill's file with workspace_read before using it.\n")
-		for _, s := range skills {
-			fmt.Fprintf(&sb, "- %s (%s): %s\n", s.Name, s.Path, s.Description)
-		}
-		add("skills", sb.String())
+	if caller.IsOwner {
+		add("skills", b.skillCatalog())
 	}
 	return blocks
+}
+
+// SkillCatalog supplies the skills the assistant can use: the workspace's,
+// shared ones and those plugins bring (the plugins manager implements it).
+type SkillCatalog interface {
+	// Catalog renders the skills for the system prompt ("" when none).
+	Catalog() string
+	// SkillNames lists every installed skill's name.
+	SkillNames() []string
+}
+
+// SetSkills makes the brain list skills from c instead of only the
+// workspace's own skills folder.
+func (b *Brain) SetSkills(c SkillCatalog) { b.skills = c }
+
+// SkillNames lists installed skills (the learner avoids duplicating them).
+func (b *Brain) SkillNames() []string {
+	if b.skills != nil {
+		return b.skills.SkillNames()
+	}
+	var out []string
+	for _, s := range b.ws.Skills() {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func (b *Brain) skillCatalog() string {
+	if b.skills != nil {
+		return b.skills.Catalog()
+	}
+	list := b.ws.Skills()
+	if len(list) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("Read a skill's file with workspace_read before using it.\n")
+	for _, s := range list {
+		fmt.Fprintf(&sb, "- %s (%s): %s\n", s.Name, s.Path, s.Description)
+	}
+	return sb.String()
 }
 
 func (b *Brain) memoryList(ctx context.Context, kind string, limit int) string {
@@ -200,4 +237,4 @@ Your persona is SOUL.md (<soul>): change it with profile_update (file "soul") on
 
 After changing a file, say so in a few words ("Added that to your profile."). Your knowledge also improves on its own: after conversations you review what you learned.
 
-Skills are reusable procedures in your workspace. When a task matches a skill's description, read its SKILL.md with workspace_read first and follow it. When you work out a multi-step procedure the owner is likely to want again, offer to save it as a skill.`
+Skills (<skills>) are reusable procedures: the owner's own, ones shared with other agents, and ones that plugins bring. When a task matches a skill's description, load it with skill_load before starting and follow it; read the files it mentions with skill_load too. When you work out a multi-step procedure the owner is likely to want again, offer to save it as a skill in your workspace (skills/<name>/SKILL.md; the skill-authoring skill explains how).`

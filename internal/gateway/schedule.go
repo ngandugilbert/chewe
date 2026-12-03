@@ -214,7 +214,7 @@ func (g *Gateway) heartbeat(ctx context.Context) {
 		return
 	}
 	caller := tools.Caller{SessionID: sess.ID, Channel: in.Channel, ChatID: in.ChatID, ThreadID: in.ThreadID, UserID: in.UserID, IsOwner: true}
-	text := g.runAndReply(ctx, sess, caller, llm.UserText(fmt.Sprintf(heartbeatPrompt, checklist)), channel.TargetOf(in), true)
+	text := g.runAndReply(ctx, sess, caller, llm.UserText(fmt.Sprintf(heartbeatPrompt, checklist)), channel.TargetOf(in), true, nil)
 	text = strings.TrimSpace(text)
 	if text == "" || strings.Contains(text, "HEARTBEAT_OK") {
 		return

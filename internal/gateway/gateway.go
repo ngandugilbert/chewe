@@ -73,16 +73,51 @@ type Gateway struct {
 
 	// Location is the owner's timezone for schedules and heartbeat hours.
 	Location *time.Location
+	// Processes, when set, backs !processes and !kill (the shell tool's
+	// background processes).
+	Processes ProcessControl
+	// Extensions, when set, backs !skills, !plugins and the commands they add.
+	Extensions Extensions
 	// OnChannelClosed is called when a channel ends for good (channel.ErrClosed).
 	OnChannelClosed func(name string)
 
+	// Permissions, when set, backs !permissions.
+	Permissions Commander
+	// Auth, when set, backs !auth (finishing sign-ins with a pasted link).
+	Auth Commander
+
 	sentMu sync.Mutex
 	sent   map[string]sentInfo // "channel:messageID" -> what we sent (for reactions)
+
+	askMu    sync.Mutex
+	asks     map[string]*pendingAsk // session key -> question awaiting a reply
+	askLocks map[string]*sync.Mutex
 
 	chMu   sync.Mutex
 	runCtx context.Context               // set once Run starts
 	stopCh map[string]context.CancelFunc // per running channel
 	chWG   sync.WaitGroup
+}
+
+// Extensions backs /skills and /plugins, and the slash commands skills and
+// plugins add (the plugins manager implements it).
+type Extensions interface {
+	SkillsCommand(ctx context.Context, args string) string
+	PluginsCommand(ctx context.Context, args string) string
+	// Expand turns "/name args" into the message for the assistant when
+	// name is a skill or plugin command.
+	Expand(name, args string) (string, bool)
+}
+
+// Commander runs an owner command such as !permissions and returns the reply.
+type Commander interface {
+	Command(ctx context.Context, args string) string
+}
+
+// ProcessControl lists and stops background processes.
+type ProcessControl interface {
+	Summary() string
+	StopArg(arg string) (string, error)
 }
 
 // channel returns a registered channel by name, or nil.
@@ -142,7 +177,7 @@ func New(cfg Config, runner *harness.Runner, router *llm.Router, st *store.Store
 	}
 	g := &Gateway{
 		cfg: cfg, runner: runner, router: router, store: st, brain: br, log: log,
-		channels: map[string]channel.Channel{}, sent: map[string]sentInfo{}, started: time.Now(),
+		channels: map[string]channel.Channel{}, sent: map[string]sentInfo{}, asks: map[string]*pendingAsk{}, started: time.Now(),
 	}
 	for _, c := range chans {
 		g.channels[c.Name()] = c
@@ -244,6 +279,14 @@ func (g *Gateway) OnMessage(ctx context.Context, in channel.Inbound) {
 			g.done(in)
 			return
 		}
+	} else if status == store.StatusOwner {
+		// A reply to a question the assistant is waiting on answers it,
+		// instead of starting a new turn.
+		if g.answerPending(in) {
+			g.done(in)
+			return
+		}
+		in.Text = g.expandExtension(in.Text)
 	}
 	if in.Interrupt {
 		g.lanes.Interrupt(sessionKey(in), in)
@@ -348,14 +391,18 @@ func (g *Gateway) handleTurn(ctx context.Context, key string, items []channel.In
 		UserID: last.UserID, IsOwner: g.isOwner(last.Channel, last.UserID),
 	}
 	target := channel.TargetOf(last)
-	g.runAndReply(ctx, sess, caller, input, target, false)
+	var asker tools.Asker
+	if caller.IsOwner && !strings.HasPrefix(last.Text, "[Scheduled task") {
+		asker = g.askerFor(last) // scheduled work runs unattended: nobody to ask
+	}
+	g.runAndReply(ctx, sess, caller, input, target, false, asker)
 	if !strings.HasPrefix(last.Text, "[Scheduled task") {
 		g.titleAfterTurn(ctx, sess, input)
 	}
 }
 
 // runAndReply executes a turn and delivers the reply. Returns the reply text.
-func (g *Gateway) runAndReply(ctx context.Context, sess *store.Session, caller tools.Caller, input llm.Message, target channel.Target, ephemeral bool) string {
+func (g *Gateway) runAndReply(ctx context.Context, sess *store.Session, caller tools.Caller, input llm.Message, target channel.Target, ephemeral bool, asker tools.Asker) string {
 	ch := g.channel(target.Channel)
 	if ch == nil {
 		g.log.Error("no channel for target", "channel", target.Channel)
@@ -373,7 +420,7 @@ func (g *Gateway) runAndReply(ctx context.Context, sess *store.Session, caller t
 	sink := newStreamSink(ctx, ch, target, g.cfg.StreamEdits, g.log)
 	defer sink.close()
 
-	res, err := g.runner.Run(ctx, harness.Turn{Session: sess, Caller: caller, Input: input, Sink: sink})
+	res, err := g.runner.Run(ctx, harness.Turn{Session: sess, Caller: caller, Input: input, Sink: sink, Asker: asker})
 	if err != nil {
 		if ctx.Err() != nil {
 			// Stopped or interrupted: keep what was written so far.

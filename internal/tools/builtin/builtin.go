@@ -1,5 +1,5 @@
 // Package builtin provides general-purpose tools: time, web fetch, workspace
-// files and (opt-in) shell.
+// files and (opt-in) shell with background process management.
 package builtin
 
 import (
@@ -10,10 +10,8 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
@@ -240,43 +238,6 @@ func Files(root string) []tools.Tool {
 				return b.String(), err
 			}),
 	}
-}
-
-// Shell returns a tool that runs a command on the host. Dangerous: it is only
-// offered to the owner, and only when tools.allow_dangerous is enabled.
-func Shell(workdir string, timeout time.Duration) tools.Tool {
-	type args struct {
-		Command string `json:"command"`
-	}
-	if timeout <= 0 {
-		timeout = 2 * time.Minute
-	}
-	return tools.New("shell",
-		"Run a shell command on the host machine and return its combined output. Prefer read-only commands; explain before doing anything destructive.",
-		`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}`,
-		tools.RiskDangerous,
-		func(ctx context.Context, _ tools.Caller, a args) (string, error) {
-			ctx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			var cmd *exec.Cmd
-			if runtime.GOOS == "windows" {
-				// #nosec G204 -- the shell tool exists to run commands; it is owner-only and off unless tools.allow_dangerous is set
-				cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", a.Command)
-			} else {
-				// #nosec G204 -- the shell tool exists to run commands; it is owner-only and off unless tools.allow_dangerous is set
-				cmd = exec.CommandContext(ctx, "sh", "-c", a.Command)
-			}
-			cmd.Dir = workdir
-			out, err := cmd.CombinedOutput()
-			res := truncate(string(out), 30_000)
-			if err != nil {
-				return fmt.Sprintf("%s\n[exit: %v]", res, err), nil
-			}
-			if res == "" {
-				res = "(no output)"
-			}
-			return res, nil
-		})
 }
 
 func truncate(s string, n int) string {

@@ -62,8 +62,27 @@ type Control interface {
 	// SetTheme saves the interface theme ("auto" or a theme id).
 	SetTheme(id string) error
 
+	// ExtensionCommands lists the slash commands skills and plugins add.
+	ExtensionCommands() []ExtensionCommand
+
+	// StartBrowserLogin begins signing in to a provider in the browser
+	// (providers with BrowserLogin set).
+	StartBrowserLogin(ctx context.Context, provider string) (BrowserLogin, error)
+	// CompleteSignIn finishes a waiting sign-in with the address the
+	// browser ended on.
+	CompleteSignIn(ctx context.Context, pasted string) error
+	// StartGitHubLogin connects GitHub Copilot (providers with GitHubLogin set).
+	StartGitHubLogin(ctx context.Context, req GitHubLoginRequest) (GitHubLogin, error)
+
 	// ConfigPath is the file changes are saved to.
 	ConfigPath() string
+}
+
+// ExtensionCommand is a slash command from a skill or plugin.
+type ExtensionCommand struct {
+	Name string // without the slash, e.g. "weekly-review" or "git:commit"
+	Args string // argument hint
+	Desc string
 }
 
 // ProviderInfo describes a provider preset and whether it is connected.
@@ -74,6 +93,22 @@ type ProviderInfo struct {
 	Custom                bool // asks for a name and base URL
 	BaseURL               string
 	Connected             bool
+	// BrowserLogin: the provider can also be signed in to in the browser.
+	BrowserLogin bool
+	// GitHubLogin: the provider connects through a GitHub account.
+	GitHubLogin bool
+	// DeviceReady: a GitHub OAuth app is set up for the device sign-in.
+	DeviceReady bool
+}
+
+// BrowserLogin is a provider sign-in waiting for the browser.
+type BrowserLogin struct {
+	URL string
+	// Listening is false when the browser can't come back on its own and
+	// the owner must paste the address it ends on.
+	Listening bool
+	// Wait blocks until the sign-in finishes and the provider is connected.
+	Wait func(ctx context.Context) (LoginResult, error)
 }
 
 // LoginRequest connects a provider.

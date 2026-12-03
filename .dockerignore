@@ -1,0 +1,12 @@
+.git
+.github
+graft
+*.exe
+*.exe~
+chewe
+chewe.yaml
+.env
+.chewe
+*.db
+*.db-wal
+*.db-shm

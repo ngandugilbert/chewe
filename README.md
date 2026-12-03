@@ -313,7 +313,18 @@ Rules fine-tune the mode, in `permissions.allow`, `ask` and `deny` or with
 | `github__*` | every tool of the github plugin |
 
 A command chained with `&&`, `;` or `|` runs unasked only when every part is
-allowed, and a deny rule catches any part. A prompt offers *Allow* (once),
+allowed, and a deny rule catches any part. Allow rules never vouch for a
+command that runs another one inside it (`$(…)`, backticks, `<(…)`, or
+PowerShell's `(…)` and `@(…)`) or that writes a file with `>`; those go
+through the mode's check instead. Redirects to the null device or another
+stream (`2>&1`, `>/dev/null`, `>$null`) are fine.
+
+Commands the assistant runs, and MCP servers, start without chewe's own
+credentials: every variable the config reads a key or token from (`${…}`) and
+everything setup saved to `.env` is removed from their environment, so a
+prompt-injected `env` can't print them. Give an MCP server a key through its
+own `env` block. `web_fetch` refuses private, loopback, link-local, CGNAT
+(Tailscale) and other non-public addresses. A prompt offers *Allow* (once),
 *Always allow* (saves a rule like `shell(npm run *)`) and *Deny*, or you can
 type what to do instead, which goes back to the assistant. People other than
 the owner only ever get tools that look things up.
@@ -383,9 +394,38 @@ Use the `!` prefix on Slack, which reserves `/`.
 - **Slack**: create an app with Socket Mode on. Add bot scopes `chat:write`, `app_mentions:read`, `im:history`, `im:read`, `reactions:read`, `files:read` and `files:write` (for attachments), and subscribe to events `app_mention`, `message.im`, `reaction_added`. Put the `xoxb-` and `xapp-` tokens in env vars and your member ID in `owners`.
 - **Discord**: create a bot, turn on the *Message Content* intent, and invite it with Send Messages and Read Message History. Put the token in an env var and your user ID in `owners`.
 
+## Running in production
+
+`chewe serve` runs the Slack and Discord channels without a terminal. Put
+`chewe.yaml` and `.env` (mode 600) in one folder with `data_dir` pointing
+at it, and run it under a supervisor that restarts it:
+
+- **systemd**: `deploy/chewe.service` is a hardened unit (its own user,
+  read-only system, writes only to `/var/lib/chewe`), with the setup steps
+  at the top.
+- **Docker**: `docker run -d --restart unless-stopped -v chewe-data:/data
+  ghcr.io/<owner>/chewe` reads `/data/chewe.yaml`; set `data_dir: /data`.
+- **Binaries** for Linux, macOS and Windows (amd64, arm64) are attached to
+  each GitHub release, built by `.goreleaser.yaml` when a `v*` tag is pushed.
+
+For monitoring, set `health_addr: 127.0.0.1:8080`: `GET /healthz` returns the
+version, uptime and each channel's state, with status 200 when all are
+connected and 503 while one is reconnecting. `log_format: json` writes
+structured logs for a collector.
+
+Before letting anyone else talk to it, keep `tools.allow_dangerous` off (no
+shell) unless you need it, keep the permission mode at `auto` or `ask`, and
+approve people one by one with `chewe pair approve`. Back up `data_dir`: the
+SQLite database holds conversations and memories, `workspace/` the profile
+and skills.
+
 ## Development
 
 ```sh
 go test ./...
 go vet ./...
 ```
+
+CI (`.github/workflows/ci.yml`) checks formatting, `go vet`, `go mod tidy`
+and `govulncheck`, runs the tests on Linux, Windows and macOS, and runs them
+again with the race detector.

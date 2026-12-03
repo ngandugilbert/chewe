@@ -1,0 +1,40 @@
+# systemd unit for `chewe serve` on a Linux server.
+#
+#   sudo useradd --system --create-home --home-dir /var/lib/chewe chewe
+#   sudo install -m 0755 chewe /usr/local/bin/chewe
+#   sudo -u chewe cp chewe.example.yaml /var/lib/chewe/chewe.yaml   # set data_dir: /var/lib/chewe
+#   sudo -u chewe sh -c 'umask 077; $EDITOR /var/lib/chewe/.env'     # provider keys, channel tokens
+#   sudo cp chewe.service /etc/systemd/system/ && sudo systemctl enable --now chewe
+#   journalctl -u chewe -f
+[Unit]
+Description=Chewe personal AI assistant
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=chewe
+Group=chewe
+WorkingDirectory=/var/lib/chewe
+Environment=HOME=/var/lib/chewe
+ExecStart=/usr/local/bin/chewe -config /var/lib/chewe/chewe.yaml serve
+Restart=on-failure
+RestartSec=5s
+# Let replies in progress finish on stop.
+TimeoutStopSec=60s
+
+# Hardening. If you enable the shell tool, commands run as this user, confined here.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/chewe
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
